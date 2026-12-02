@@ -1,0 +1,27 @@
+{
+  "name": "sala-dos-claudinhos",
+  "version": "0.2.0",
+  "private": true,
+  "description": "Uma sala de escritório em pixel art onde cada sessão do Claude Code vira um claudinho.",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "start": "vite build && node server/index.ts",
+    "serve": "node server/index.ts",
+    "ponte": "node scripts/ponte.ts",
+    "dev": "node scripts/dev.ts",
+    "build": "vite build",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "plugin": "node scripts/plugin.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "esbuild": "^0.25.12",
+    "typescript": "^5.6.3",
+    "vite": "^6.0.7",
+    "vitest": "^2.1.8"
+  }
+}

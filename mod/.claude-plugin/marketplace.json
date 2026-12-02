@@ -1,0 +1,5 @@
+{
+  "name": "sala-dos-claudinhos",
+  "owner": { "name": "Sala dos Claudinhos" },
+  "plugins": [{ "name": "sala-ponte", "source": "./sala-ponte" }]
+}

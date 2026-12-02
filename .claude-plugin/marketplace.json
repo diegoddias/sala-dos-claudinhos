@@ -1,0 +1,6 @@
+{
+  "name": "sala-dos-claudinhos",
+  "owner": { "name": "Sala dos Claudinhos" },
+  "description": "A Sala dos Claudinhos: um escritório em pixel art, local, onde cada conversa do Claude Code vira um claudinho.",
+  "plugins": [{ "name": "sala-dos-claudinhos", "source": "./plugin/sala-dos-claudinhos" }]
+}

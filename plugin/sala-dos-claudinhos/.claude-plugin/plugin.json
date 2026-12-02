@@ -1,0 +1,16 @@
+{
+  "name": "sala-dos-claudinhos",
+  "version": "0.2.0",
+  "description": "Sala de escritório em pixel art onde cada conversa do Claude Code vira um claudinho. Traz o servidor local da sala (127.0.0.1) e a ponte que entrega nesta conversa as respostas escritas na sala. Comando: /sala-dos-claudinhos.",
+  "author": {
+    "name": "Sala dos Claudinhos"
+  },
+  "userConfig": {
+    "porta": {
+      "type": "string",
+      "title": "Porta da sala",
+      "description": "Porta local da sala em 127.0.0.1 (padrão 4777). Troque só se outro programa já usa essa porta.",
+      "default": "4777"
+    }
+  }
+}
