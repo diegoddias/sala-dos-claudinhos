@@ -20,13 +20,18 @@ function pc(
     sala?: 'fora' | string
     lista?: string | null
     iniciador?: (argv: string[]) => Record<string, unknown>
+    /** o ambiente (padrão: um Windows) */
+    env?: Record<string, string>
+    /** só este caminho tem um node que responde */
+    nodeEm?: string
   } = {},
 ) {
   const clock = mock.clock(on)
   mock.store(on)
-  mock.env(on, { USERPROFILE: 'C:/Users/colega', LOCALAPPDATA: 'C:/Users/colega/AppData/Local' })
+  mock.env(on, o.env ?? { USERPROFILE: 'C:/Users/colega', LOCALAPPDATA: 'C:/Users/colega/AppData/Local' })
   let lista = o.lista === undefined ? null : o.lista
   const runs: Run[] = []
+  const tentados: string[] = []
   const fetches: Fetch[] = []
   const toasts: string[] = []
   const submitted: string[] = []
@@ -62,6 +67,11 @@ function pc(
     runs.push({ argv, ...(e.init?.env ? { env: { ...e.init.env } } : {}) })
     const ok = (stdout: string) => ({ value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
     if (argv[1] === '--version') {
+      tentados.push(argv[0]!)
+      if (o.nodeEm) {
+        if (argv[0] === o.nodeEm) return ok('v24.11.1')
+        throw new Error('ENOENT')
+      }
       const node = o.node ?? 'ok'
       if (node === 'nenhum') throw new Error('ENOENT')
       if (node === 'velho') return ok('v18.19.0\n')
@@ -82,7 +92,7 @@ function pc(
     return { value: { status: 200, ok: true, headers: {}, text: '{"ok":true}' } }
   })
   const iniciados = () => runs.filter(r => r.argv[1]?.replace(/\\/g, '/').endsWith('servidor/iniciar.mjs'))
-  return { clock, runs, fetches, toasts, submitted, iniciados, lista: () => lista }
+  return { clock, runs, fetches, toasts, submitted, iniciados, tentados, lista: () => lista }
 }
 
 const comando = (args: string) => ({
@@ -130,6 +140,44 @@ test('sem node no PATH, usa o caminho gravado em node.txt', async ($, on) => {
   await abrir($)
   await $.command.run(comando(''))
   expect(w.iniciados()[0]!.argv[0]).toBe('D:/ferramentas/node/node.exe')
+})
+
+test('macOS sem node no PATH: acha o do Homebrew (o app aberto pelo Dock não tem o PATH do terminal)', async ($, on) => {
+  const w = pc(on, { env: { HOME: '/Users/colega' }, nodeEm: '/opt/homebrew/bin/node' })
+  await abrir($)
+  await $.command.run(comando(''))
+  expect(w.iniciados()[0]!.argv[0]).toBe('/opt/homebrew/bin/node')
+  expect(w.tentados).toEqual(['node', '/Users/colega/.local/node/bin/node', '/opt/homebrew/bin/node'])
+})
+
+test('Linux: o node da skill em ~/.local/node, antes dos do sistema', async ($, on) => {
+  const w = pc(on, { env: { HOME: '/home/colega' }, nodeEm: '/home/colega/.local/node/bin/node' })
+  await abrir($)
+  await $.command.run(comando(''))
+  expect(w.iniciados()[0]!.argv[0]).toBe('/home/colega/.local/node/bin/node')
+})
+
+test('Linux com nvm: o NVM_BIN entra na procura', async ($, on) => {
+  const w = pc(on, { env: { HOME: '/home/colega', NVM_BIN: '/home/colega/.nvm/versions/node/v24.11.1/bin' }, nodeEm: '/home/colega/.nvm/versions/node/v24.11.1/bin/node' })
+  await abrir($)
+  await $.command.run(comando(''))
+  expect(w.iniciados()[0]!.argv[0]).toBe('/home/colega/.nvm/versions/node/v24.11.1/bin/node')
+})
+
+test('Windows: a procura não passa pelas pastas do macOS e do Linux', async ($, on) => {
+  const w = pc(on, { nodeEm: 'C:/Users/colega/AppData/Local/Programs/node/node.exe' })
+  await abrir($)
+  await $.command.run(comando(''))
+  expect(w.tentados).toEqual(['node', 'C:/Users/colega/AppData/Local/Programs/node/node.exe'])
+})
+
+test('sem Node: a explicação cobre Windows, macOS e Linux', async ($, on) => {
+  pc(on, { node: 'nenhum' })
+  await abrir($)
+  const r = await $.command.run(comando(''))
+  expect(r.text).toContain('%LOCALAPPDATA%')
+  expect(r.text).toContain('brew install node')
+  expect(r.text).toContain('~/.local/node')
 })
 
 test('reiniciar, sempre, sempre desligar e estado vão para o iniciador sem mexer na lista', async ($, on) => {

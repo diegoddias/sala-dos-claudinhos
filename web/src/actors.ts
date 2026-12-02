@@ -1,7 +1,7 @@
 // Os claudinhos e os agentes secretos: para onde vão, o que fazem e como aparecem.
 
 import type { ActivityKind, SessionInfo, SubagentInfo } from '../../shared/types.ts';
-import type { Desk, Layout, Pt, Spot } from './room.ts';
+import { sobABarra, type Desk, type Layout, type Pt, type Spot } from './room.ts';
 import { claudinho, miniAgent, type Facing, type Pose, type Squash } from './sprites.ts';
 import { Hat, hasHat } from './hat.ts';
 import { quemFala } from './rotina.ts';
@@ -1115,6 +1115,21 @@ export class World {
         m.x = at.x;
         m.y = at.y;
       } else if (m.held) m.holdAt(this, m.x, m.y);
+    }
+  }
+
+  /**
+   * A barra de controles abriu (a sala é a mesma, só o chão embaixo dela ficou bloqueado): quem está
+   * parado embaixo dela sai para o chão livre mais perto; quem ia para lá muda o destino; quem só passa
+   * por baixo refaz o caminho. Ninguém perde o que estava fazendo.
+   */
+  saiDeBaixoDaBarra(): void {
+    const l = this.layout;
+    for (const a of this.avatars.values()) {
+      if (a.mode === 'saindo' || a.held || a.dropping || a.seated) continue;
+      const fim = a.path.length ? a.path[a.path.length - 1] : null;
+      if (fim) a.go(this, sobABarra(l, fim) ? clampDrop(l, fim.x, fim.y) : fim);
+      else if (sobABarra(l, a)) a.go(this, clampDrop(l, a.x, a.y));
     }
   }
 

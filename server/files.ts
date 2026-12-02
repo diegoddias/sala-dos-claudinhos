@@ -2,20 +2,29 @@
 
 import { openSync, readSync, closeSync, statSync, readdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, posix } from 'node:path';
 import { splitCompleteLines } from './transcript.ts';
 
 export const CLAUDE_DIR = process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude');
 export const PROJECTS_DIR = join(CLAUDE_DIR, 'projects');
 
-/** Pastas do app desktop (%APPDATA%\Claude*\claude-code-sessions). */
-export function desktopSessionRoots(): string[] {
-  const appData = process.env.APPDATA;
-  if (!appData) return [];
+/**
+ * Onde o app desktop guarda os dados dele: %APPDATA% no Windows, ~/Library/Application Support no
+ * macOS e $XDG_CONFIG_HOME (ou ~/.config) no Linux.
+ */
+export function pastaDosApps(plataforma: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env, home = homedir()): string | undefined {
+  if (plataforma === 'win32') return env.APPDATA || undefined;
+  if (plataforma === 'darwin') return posix.join(home, 'Library', 'Application Support');
+  return env.XDG_CONFIG_HOME || posix.join(home, '.config');
+}
+
+/** As pastas claude-code-sessions do app desktop, dentro das pastas Claude... da pasta dos apps. */
+export function desktopSessionRoots(base = pastaDosApps()): string[] {
+  if (!base) return [];
   const roots: string[] = [];
-  for (const name of safeReaddir(appData)) {
+  for (const name of safeReaddir(base)) {
     if (!/^Claude/i.test(name)) continue;
-    const dir = join(appData, name, 'claude-code-sessions');
+    const dir = join(base, name, 'claude-code-sessions');
     if (isDir(dir)) roots.push(dir);
   }
   return roots;

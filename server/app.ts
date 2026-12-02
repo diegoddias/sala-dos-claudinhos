@@ -32,6 +32,7 @@ import { parseAgentes, parseModeloDaSessao, type Agente } from './escolha.ts';
 import { parseMedida } from './medida.ts';
 import { cicloDosAnexos } from './ciclo.ts';
 import { candidatas, chamar, renomear, tirar } from './chamar.ts';
+import { comandoTerminal } from './plataforma.ts';
 import { acharNova, novoPedido, pastasConhecidas, urlNova, validarPrimeira, validarPasta, fsReal, type EstadoNova, type FsPasta, type PedidoNova } from './nova.ts';
 import type { Entry } from './transcript.ts';
 import type { Mural } from './mural.ts';
@@ -80,10 +81,17 @@ export interface AppDeps {
   userAgents?: () => Agente[];
   /** o arquivo da lista da ponte, para chamar e tirar conversas pela tela; sem ele, essas rotas dão 503 */
   allowlistFile?: string;
-  /** abre o link claude://code/new no app (sem shell); sem ele, "Conversa nova" dá 503 */
+  /** abre o link claude://code/new no app (sem shell); sem ele (e sem novaPeloTerminal), "Conversa nova" dá 503 */
   abrirLink?: (url: string) => void | Promise<void>;
-  /** abre a janela de pastas do Windows e devolve o caminho escolhido (null = cancelou) */
+  /**
+   * sem app desktop para o link (Linux sem quem trate claude://): a conversa nova nasce no terminal,
+   * a pessoa roda `claude` na pasta e a sala espera e chama do mesmo jeito
+   */
+  novaPeloTerminal?: boolean;
+  /** abre a janela de pastas do sistema e devolve o caminho escolhido (null = cancelou) */
   escolherPasta?: () => Promise<string | null>;
+  /** o sistema do PC da sala (os testes trocam); padrão process.platform */
+  plataforma?: NodeJS.Platform;
   /** checagens de pasta (os testes trocam por um disco de mentira) */
   fsPasta?: FsPasta;
   /** relógio (os testes avançam o tempo) */
@@ -240,13 +248,27 @@ export function createApp(deps: AppDeps) {
   }
 
   // "Conversa nova": um pedido por vez (o novo substitui o anterior), só em memória
+  /** o sistema do PC da sala, para as regras de caminho da conversa nova */
+  const sistema = deps.plataforma ?? process.platform;
   let pedidoNova: PedidoNova | null = null;
+
   let resultadoNova: EstadoNova['resultado'];
 
   function estadoNova(): EstadoNova {
     const p = pedidoNova;
     return {
-      ...(p ? { pedido: { pasta: p.pasta, ...(p.nome ? { nome: p.nome } : {}), pedidoEm: p.pedidoEm, expiraEm: p.expiraEm } } : {}),
+      ...(p
+        ? {
+            pedido: {
+              pasta: p.pasta,
+              ...(p.nome ? { nome: p.nome } : {}),
+              pedidoEm: p.pedidoEm,
+              expiraEm: p.expiraEm,
+              // pelo terminal: o comando que a pessoa roda na pasta (o app não está lá para abrir)
+              ...(p.modo === 'terminal' ? { modo: 'terminal' as const, comando: comandoTerminal(p.pasta) } : {}),
+            },
+          }
+        : {}),
       ...(resultadoNova ? { resultado: resultadoNova } : {}),
     };
   }
@@ -262,7 +284,7 @@ export function createApp(deps: AppDeps) {
       broadcast('ponte-nova', estadoNova());
       return;
     }
-    const s = acharNova(p, store.getSnapshot(), allowlist.get(), (id) => store.criadaEm?.(id));
+    const s = acharNova(p, store.getSnapshot(), allowlist.get(), (id) => store.criadaEm?.(id), sistema);
     if (!s) return;
     const id = s.id.toLowerCase();
     const r = chamar(deps.allowlistFile, id, p.nome, (x) => store.has(x));
@@ -550,7 +572,7 @@ export function createApp(deps: AppDeps) {
     }
     // Sala: as pastas de trabalho conhecidas, para a "Conversa nova"
     if (path === '/api/ponte/pastas' && req.method === 'GET') {
-      return send(res, 200, { pastas: pastasConhecidas(store.getSnapshot()) });
+      return send(res, 200, { pastas: pastasConhecidas(store.getSnapshot(), sistema) });
     }
     // Sala: o pedido de conversa nova em andamento e o último resultado
     if (path === '/api/ponte/nova' && req.method === 'GET') {
@@ -559,39 +581,43 @@ export function createApp(deps: AppDeps) {
     }
     // Sala: abre uma conversa nova no app, na pasta; a sala chama ela quando aparecer
     if (path === '/api/ponte/nova' && req.method === 'POST') {
-      if (!deps.allowlistFile || !deps.abrirLink)
-        return send(res, 503, { erro: process.platform === 'win32' ? 'conversa nova pela sala está desligada' : 'conversa nova pelo app só funciona no Windows' });
+      if (!deps.allowlistFile || (!deps.abrirLink && !deps.novaPeloTerminal)) return send(res, 503, { erro: 'conversa nova pela sala está desligada' });
       const b = await readJsonBody(req);
-      const v = validarPasta(b.pasta, deps.fsPasta ?? fsReal);
+      const v = validarPasta(b.pasta, deps.fsPasta ?? fsReal, sistema);
       if (!v.ok) return send(res, 400, { erro: v.erro });
       const n = novoPedido(v.pasta, b.nome, store.getSnapshot(), agora());
       if (!n.ok) return send(res, 400, { erro: n.erro });
       const primeira = validarPrimeira(b.primeira);
       if (!primeira.ok) return send(res, 400, { erro: primeira.erro });
-      try {
-        await deps.abrirLink(urlNova(v.pasta, primeira.texto));
-      } catch (err) {
-        console.error('[sala] não abri o app:', (err as Error)?.name ?? 'Error');
-        return send(res, 502, { erro: 'não consegui abrir o app do Claude' });
+      if (deps.abrirLink) {
+        try {
+          await deps.abrirLink(urlNova(v.pasta, primeira.texto));
+        } catch (err) {
+          console.error('[sala] não abri o app:', (err as Error)?.name ?? 'Error');
+          return send(res, 502, { erro: 'não consegui abrir o app do Claude' });
+        }
       }
-      pedidoNova = n.pedido;
+      pedidoNova = deps.abrirLink ? n.pedido : { ...n.pedido, modo: 'terminal' };
       resultadoNova = undefined;
       broadcast('ponte-nova', estadoNova());
       return send(res, 200, estadoNova());
     }
     // Sala: desiste da espera
-    // Sala: abre a janela de pastas do Windows neste PC; a pasta escolhida passa pela mesma validação
+    // Sala: abre a janela de pastas do sistema neste PC; a pasta escolhida passa pela mesma validação
     if (path === '/api/ponte/escolher-pasta' && req.method === 'POST') {
-      if (!deps.escolherPasta) return send(res, 503, { erro: 'escolher pasta só funciona no Windows' });
+      if (!deps.escolherPasta) return send(res, 503, { erro: 'não há janela de pastas neste computador; digite o caminho' });
       await readJsonBody(req);
       let escolhida: string | null;
       try {
         escolhida = await deps.escolherPasta();
-      } catch {
+      } catch (err) {
+        // Linux sem zenity nem kdialog: não é falha, é falta; a pessoa digita o caminho
+        if ((err as Error)?.name === 'SemJanelaDePastas')
+          return send(res, 503, { erro: 'não há janela de pastas neste computador (instale o zenity ou o kdialog); digite o caminho' });
         return send(res, 502, { erro: 'a janela de pastas não abriu' });
       }
       if (escolhida === null) return send(res, 200, { pasta: null });
-      const v = validarPasta(escolhida, deps.fsPasta ?? fsReal);
+      const v = validarPasta(escolhida, deps.fsPasta ?? fsReal, sistema);
       if (!v.ok) return send(res, 400, { erro: v.erro });
       return send(res, 200, { pasta: v.pasta });
     }
@@ -713,8 +739,10 @@ export function createApp(deps: AppDeps) {
         return send(res, 200, {
           nome: 'sala-dos-claudinhos',
           versao: deps.versao ?? '0.0.0',
-          plataforma: process.platform,
+          plataforma: deps.plataforma ?? process.platform,
           conversaNova: !!(deps.allowlistFile && deps.abrirLink),
+          // 'app', 'terminal' (sem app desktop: a pessoa roda claude na pasta) ou 'desligada'
+          modoNova: !deps.allowlistFile ? 'desligada' : deps.abrirLink ? 'app' : deps.novaPeloTerminal ? 'terminal' : 'desligada',
           escolherPasta: !!deps.escolherPasta,
         });
       }

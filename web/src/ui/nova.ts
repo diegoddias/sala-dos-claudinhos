@@ -13,7 +13,8 @@ export interface PastaConhecida {
 
 /** O que o servidor diz do pedido em andamento e do último resultado. */
 export interface EstadoNovaSala {
-  pedido?: { pasta: string; nome?: string; pedidoEm: number; expiraEm: number };
+  /** modo 'terminal': sem app desktop, a pessoa roda `comando` num terminal */
+  pedido?: { pasta: string; nome?: string; pedidoEm: number; expiraEm: number; modo?: 'terminal'; comando?: string };
   resultado?: { tipo: 'entrou'; id: string; rotulo: string; em: number } | { tipo: 'expirou' | 'falhou'; erro?: string; em: number };
 }
 
@@ -26,16 +27,49 @@ export interface NovaDeps {
   estado: () => Promise<EstadoNovaSala>;
   abrir: (pasta: string, nome: string | undefined, primeira: string | undefined) => Promise<EstadoNovaSala>;
   cancelar: () => Promise<EstadoNovaSala>;
-  /** a janela de pastas do Windows; null = cancelou */
+  /** a janela de pastas do sistema; null = cancelou */
   escolherPasta?: () => Promise<string | null>;
-  /** a conversa nova abre no app desktop pelo link claude://, que só funciona no Windows; texto = desligada */
+  /** o que funciona no PC da sala (GET /api/versao); sem isso, vale o app e a janela */
+  capacidades?: () => Promise<CapacidadesNova>;
+  /** texto = a conversa nova está desligada (e o texto explica) */
   indisponivel?: string;
   fechar: () => void;
 }
 
-/** O aviso da aba quando a conversa nova não funciona neste sistema. */
-export const NOVA_SO_WINDOWS =
-  'A conversa nova pelo app só funciona no Windows. Neste computador, abra a conversa no Claude e digite /sala-dos-claudinhos nela, ou use a aba Conversa deste PC.';
+/** O que o servidor diz que funciona neste PC. */
+export interface CapacidadesNova {
+  plataforma?: string;
+  /** 'app': pelo link claude://; 'terminal': sem app, a pessoa roda claude na pasta; 'desligada' */
+  modoNova?: 'app' | 'terminal' | 'desligada';
+  escolherPasta?: boolean;
+}
+
+/** O aviso da aba quando a conversa nova está desligada neste PC. */
+export const NOVA_DESLIGADA =
+  'A conversa nova pela sala está desligada neste computador. Abra a conversa no Claude e digite /sala-dos-claudinhos nela, ou use a aba Conversa deste PC.';
+
+/** O nome da janela de pastas de cada sistema, para o botão. */
+export function nomeDaJanela(plataforma: string | undefined): string {
+  if (plataforma === 'win32') return 'Escolher a pasta no Explorer';
+  if (plataforma === 'darwin') return 'Escolher a pasta no Finder';
+  return 'Escolher a pasta numa janela';
+}
+
+/** Os textos da aba conforme a conversa nova nasce no app ou no terminal. */
+export function textosNova(modo: 'app' | 'terminal'): { intro: string; botao: string; enviando: string } {
+  if (modo === 'terminal')
+    return {
+      intro:
+        'Este computador não tem o app desktop do Claude para abrir a conversa. Escolha a pasta e toque em Esperar; depois abra um terminal, rode claude nela e mande a primeira mensagem. Ela entra na sala sozinha.',
+      botao: 'Esperar a conversa',
+      enviando: 'Preparando…',
+    };
+  return {
+    intro: 'Abre uma conversa nova no app do Claude, na pasta, com a primeira mensagem já escrita. Aperte Enter lá e ela entra na sala.',
+    botao: 'Abrir no app',
+    enviando: 'Abrindo…',
+  };
+}
 
 const fold = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/\//g, '\\');
 
@@ -97,6 +131,17 @@ export class NovaAba {
   private timer: number | null = null;
   /** o resultado "entrou" já visto some ao começar outra */
   private esquecerAte = 0;
+  /** o que funciona no PC da sala (lido uma vez) */
+  private capacidades: CapacidadesNova | null = null;
+
+  private get modo(): 'app' | 'terminal' | 'desligada' {
+    if (this.deps.indisponivel) return 'desligada';
+    return this.capacidades?.modoNova ?? 'app';
+  }
+
+  private get temJanela(): boolean {
+    return !!this.deps.escolherPasta && (this.capacidades?.escolherPasta ?? true);
+  }
 
   constructor(el: HTMLElement, deps: NovaDeps) {
     this.el = el;
@@ -111,6 +156,13 @@ export class NovaAba {
   async iniciar(): Promise<EstadoNovaSala> {
     this.fase = null;
     this.enviando = false;
+    if (!this.capacidades && this.deps.capacidades) {
+      try {
+        this.capacidades = await this.deps.capacidades();
+      } catch {
+        /* sem resposta: vale o padrão (app e janela) */
+      }
+    }
     try {
       const e = await this.deps.estado();
       // sucesso de muito tempo atrás não volta a aparecer
@@ -175,21 +227,23 @@ export class NovaAba {
   }
 
   private montarEscolher(): void {
-    if (this.deps.indisponivel) {
+    if (this.modo === 'desligada') {
       this.el.innerHTML = `<div class="nova-espera"><p class="nova-intro" role="status"></p>
         <footer class="chamar-acoes"><button type="button" class="primario nova-cancelar">Fechar</button></footer></div>`;
-      this.el.querySelector<HTMLElement>('.nova-intro')!.textContent = this.deps.indisponivel;
+      this.el.querySelector<HTMLElement>('.nova-intro')!.textContent = this.deps.indisponivel ?? NOVA_DESLIGADA;
       this.el.querySelector('.nova-cancelar')!.addEventListener('click', () => this.deps.fechar());
       return;
     }
+    const textos = textosNova(this.modo === 'terminal' ? 'terminal' : 'app');
+    const janela = nomeDaJanela(this.capacidades?.plataforma);
     this.el.innerHTML = `<form class="nova-form" novalidate>
-        <p class="nova-intro">Abre uma conversa nova no app do Claude, na pasta, com a primeira mensagem já escrita. Aperte Enter lá e ela entra na sala.</p>
+        <p class="nova-intro">${esc(textos.intro)}</p>
         <p class="nova-aviso" role="status" hidden></p>
         <label class="campo">
           <span>Pasta</span>
           <span class="caminho-linha">
             <input type="text" name="caminho-nova" placeholder="Escolha abaixo ou cole o caminho" autocomplete="off" spellcheck="false" aria-describedby="nova-estado">
-            ${this.deps.escolherPasta ? `<button type="button" class="nova-explorer" title="Escolher a pasta no Explorer" aria-label="Escolher a pasta no Explorer">${ICONE_PASTA}</button>` : ''}
+            ${this.temJanela ? `<button type="button" class="nova-explorer" title="${esc(janela)}" aria-label="${esc(janela)}">${ICONE_PASTA}</button>` : ''}
           </span>
         </label>
         <p class="nova-estado" id="nova-estado" role="status" aria-live="polite"></p>
@@ -205,7 +259,7 @@ export class NovaAba {
         <p class="nova-erro" role="alert" hidden></p>
         <footer class="chamar-acoes">
           <button type="button" class="nova-cancelar">Cancelar</button>
-          <button type="submit" class="primario nova-abrir" disabled>Abrir no app</button>
+          <button type="submit" class="primario nova-abrir" disabled>${esc(textos.botao)}</button>
         </footer>
       </form>`;
     const q = <T extends HTMLElement>(sel: string) => this.el.querySelector<T>(sel)!;
@@ -232,6 +286,7 @@ export class NovaAba {
   }
 
   private montarEspera(): void {
+    if (this.estado.pedido?.modo === 'terminal') return this.montarEsperaTerminal();
     this.el.innerHTML = `<div class="nova-espera">
         <p class="nova-titulo" role="status">Agora aperte Enter na conversa nova do app…</p>
         <p class="nova-pasta">Pasta: <code class="mono"></code></p>
@@ -247,6 +302,31 @@ export class NovaAba {
     this.el.querySelector('.nova-de-novo')!.addEventListener('click', () => {
       const p = this.estado.pedido;
       if (p) void this.enviar(p.pasta, p.nome, this.primeira);
+    });
+    this.renderEspera();
+  }
+
+  /** Sem app desktop: mostra o comando para rodar no terminal e espera a sessão aparecer. */
+  private montarEsperaTerminal(): void {
+    this.el.innerHTML = `<div class="nova-espera">
+        <p class="nova-titulo" role="status">Agora abra um terminal e rode:</p>
+        <p class="nova-pasta"><code class="mono nova-comando"></code></p>
+        <p class="nova-dica">Mande a primeira mensagem lá. Enviou, ela entra na sala sozinha.</p>
+        <p class="nova-prazo"></p>
+        <p class="nova-erro" role="alert" hidden></p>
+        <footer class="chamar-acoes">
+          <button type="button" class="nova-desistir">Cancelar espera</button>
+          <button type="button" class="nova-principal nova-copiar">Copiar o comando</button>
+        </footer>
+      </div>`;
+    this.el.querySelector('.nova-desistir')!.addEventListener('click', () => void this.desistir());
+    this.el.querySelector('.nova-copiar')!.addEventListener('click', () => {
+      const c = this.estado.pedido?.comando;
+      if (!c) return;
+      navigator.clipboard?.writeText(c).then(
+        () => this.erro(''),
+        () => this.erro('Não consegui copiar; selecione o comando e copie.'),
+      );
     });
     this.renderEspera();
   }
@@ -274,7 +354,7 @@ export class NovaAba {
     const p = this.estado.pedido;
     if (!p) return;
     const code = this.el.querySelector<HTMLElement>('.nova-pasta code');
-    if (code) code.textContent = p.pasta;
+    if (code) code.textContent = p.modo === 'terminal' ? (p.comando ?? p.pasta) : p.pasta;
     const prazo = this.el.querySelector<HTMLElement>('.nova-prazo');
     if (prazo) prazo.textContent = textoPrazo(p.expiraEm, Date.now());
     this.el.querySelectorAll<HTMLButtonElement>('.nova-espera button').forEach((b) => (b.disabled = this.enviando));
@@ -326,7 +406,8 @@ export class NovaAba {
     const b = this.el.querySelector<HTMLButtonElement>('.nova-abrir');
     if (!b) return;
     b.disabled = this.enviando || !this.caminho();
-    b.textContent = this.enviando ? 'Abrindo…' : 'Abrir no app';
+    const textos = textosNova(this.modo === 'terminal' ? 'terminal' : 'app');
+    b.textContent = this.enviando ? textos.enviando : textos.botao;
   }
 
   private erro(msg: string): void {
@@ -336,7 +417,8 @@ export class NovaAba {
     p.hidden = !msg;
   }
 
-  /** Abre a janela de pastas do Windows e põe o caminho escolhido no campo. */
+  /** Abre a janela de pastas do sistema e põe o caminho escolhido no campo. */
+
   private async pelaJanela(caminho: HTMLInputElement): Promise<void> {
     const b = this.el.querySelector<HTMLButtonElement>('.nova-explorer');
     if (!b || !this.deps.escolherPasta || b.disabled) return;

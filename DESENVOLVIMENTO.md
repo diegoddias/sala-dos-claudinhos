@@ -36,6 +36,8 @@ couber mais, é ajustada. **Centralizar** (ou clique duplo na barra) volta ao me
 colunas viram uma quando a janela fica estreita. No celular a janela ocupa a largura toda e não se arrasta.
 
 Projeto pessoal, roda só na sua máquina. Não há servidor na nuvem, não há chamada de rede além de `127.0.0.1`.
+Roda no Windows, no macOS e no Linux. Os caminhos deste README estão no jeito do Windows: no macOS e no Linux,
+`%USERPROFILE%` é `~` e a barra é `/` (a pasta de dados é `~/.sala-dos-claudinhos`).
 
 **Só aparecem as conversas com ponte.** A conta do Claude é dividida com outras pessoas, então a sala não mostra
 tudo o que está no disco: uma conversa só entra quando está na lista da ponte e o mod dela está conectado
@@ -71,7 +73,7 @@ Para conferir o visual sem depender das sessões reais, a página aceita:
 `plugin/sala-dos-claudinhos` é a sala inteira num plugin do Claude Code, para instalar sem clonar o repositório
 nem rodar `npm`: a ponte (a mesma de `mod/sala-ponte`), o servidor num arquivo só (`servidor/sala.mjs`), o
 front construído (`servidor/web/`), o iniciador (`servidor/iniciar.mjs`), a vigia do "sempre no ar" e uma skill
-(`instalar-sala`) que guia o Claude a instalar o Node sem admin e subir a sala. O marketplace é
+(`instalar-sala`) que guia o Claude a instalar o Node sem admin (Windows, macOS e Linux) e subir a sala. O marketplace é
 `plugin/.claude-plugin/marketplace.json`. O README dos colegas está em `plugin/sala-dos-claudinhos/README.md`.
 
 - `npm run plugin` gera `servidor/`, `hooks/ponte.ts` (cópia da ponte do mod sem o comando e o session.start
@@ -80,13 +82,27 @@ front construído (`servidor/web/`), o iniciador (`servidor/iniciar.mjs`), a vig
 - O servidor responde `GET /api/versao` (sem token) e desliga com `POST /api/ponte/desligar` (token, `x-sala`,
   JSON). Empacotado, a configuração vai para `%USERPROFILE%\.sala-dos-claudinhos\config.json` em vez de
   `config.local.json`.
-- O iniciador sobe o servidor desacoplado (`spawn` solto, saída no `sala.log`), põe uma conversa na lista
-  (`--sessao`), reinicia (`reiniciar`) e liga ou desliga o "sempre" (`sempre`, `sempre-desligar`): atalho
-  "Sala dos Claudinhos (plugin).lnk" na pasta Inicializar e a vigia copiada para
-  `%USERPROFILE%\.sala-dos-claudinhos\vigia.ps1`, que lê `servidor.json` (o node, o servidor e a porta, regravados
-  a cada subida, porque a pasta do plugin muda a cada versão).
-- Testes: `claude plugin test plugin/sala-dos-claudinhos` (comando, Node, porta, subir ao abrir, ponte) e
-  `test/versao-e-iniciador.test.ts`.
+- O iniciador sobe o servidor desacoplado (`spawn` com `detached`, saída no `sala.log`, `unref`; igual nos três
+  sistemas, sem `cmd` nem shell), põe uma conversa na lista (`--sessao`), reinicia (`reiniciar`) e liga ou
+  desliga o "sempre" (`sempre`, `sempre-desligar`). A vigia lê `servidor.json` (o node, o servidor e a porta,
+  regravados a cada subida, porque a pasta do plugin muda a cada versão), sobe a sala se ela cair e só espera se
+  a porta estiver em uso. Desligar o "sempre" não derruba a sala no ar.
+  - **Windows:** atalho "Sala dos Claudinhos (plugin).lnk" na pasta Inicializar e a vigia copiada para
+    `%USERPROFILE%\.sala-dos-claudinhos\vigia.ps1`.
+  - **macOS:** LaunchAgent `~/Library/LaunchAgents/io.github.diegoddias.sala-dos-claudinhos.plist` (RunAtLoad,
+    KeepAlive), carregado com `launchctl bootstrap gui/<uid>` (ou `launchctl load -w`), que roda
+    `~/.sala-dos-claudinhos/vigia.mjs` com o caminho absoluto do node (no Homebrew, `/opt/homebrew/bin/node`, não
+    o do Cellar). Para tirar: `launchctl bootout` e o arquivo apagado.
+  - **Linux:** serviço do systemd do usuário `~/.config/systemd/user/sala-dos-claudinhos.service`
+    (`Restart=always`, `WantedBy=default.target`, `KillMode=process`), ligado com
+    `systemctl --user enable --now`, que roda a mesma `vigia.mjs`. Para tirar: `disable --now` e o arquivo
+    apagado. Sem login, só com `loginctl enable-linger`.
+- O que muda de um sistema para outro está em `server/plataforma.ts` (abrir o link), `server/escolherPasta.ts`
+  (a janela de pastas) e `server/sempre.ts` (o "sempre" do macOS e do Linux); tudo recebe o sistema e os
+  comandos de fora, e os testes (`test/multiplataforma.test.ts`, `test/sempre.test.ts`) fingem um Mac e um
+  Linux sem rodar nada.
+- Testes: `claude plugin test plugin/sala-dos-claudinhos` (comando, Node nos três sistemas, porta, subir ao
+  abrir, ponte) e `test/versao-e-iniciador.test.ts`.
 - Migração do dono: com o plugin instalado, desinstale o `sala-ponte` (os dois registram `/sala-dos-claudinhos`)
   e tire a vigia antiga (`scripts\instalar-inicio.ps1 -Remover`) antes de ligar o "sempre" do plugin.
 
@@ -143,10 +159,22 @@ das conversas e, como a linha de comando, nunca sobrescrevem uma lista fora do f
 
 Na aba **Conversa nova**, escolha uma pasta de trabalho conhecida (ou cole o caminho), dê um nome curto
 opcional e toque em **Abrir no app**: a sala abre `claude://code/new?folder=<pasta>` no app desktop do Claude
-(pelo `rundll32 url.dll,FileProtocolHandler`, sem shell) e espera até 15 min. Quando você manda a primeira mensagem lá, a sessão
+(sem shell: `rundll32 url.dll,FileProtocolHandler` no Windows, `open` no macOS, `xdg-open` no Linux) e espera até
+15 min. Quando você manda a primeira mensagem lá, a sessão
 nova daquela pasta entra na lista da ponte sozinha (só uma criada depois do pedido; nunca uma antiga nem de
 outra pasta). Rotas: `GET /api/ponte/pastas`, `GET`/`POST /api/ponte/nova`, `POST /api/ponte/nova-cancelar`;
 o evento `ponte-nova` avisa a tela.
+
+No Linux sem o app desktop (ninguém trata `claude://`, pelo `xdg-mime query default x-scheme-handler/claude`), a
+aba vira **Esperar a conversa**: a sala guarda o pedido do mesmo jeito, mostra `cd '<pasta>' && claude` para
+rodar num terminal (com **Copiar o comando**) e chama a sessão que nascer na pasta. O `GET /api/versao` diz o
+modo (`modoNova`: `app`, `terminal` ou `desligada`) e se há janela de pastas.
+
+O botão da pasta abre a janela de pastas do sistema: a do Explorer no Windows (PowerShell), a do Finder no macOS
+(`osascript`, `choose folder`) e a do zenity (ou, sem ele, a do kdialog) no Linux. Cancelar não muda nada; sem
+zenity nem kdialog, a sala pede para digitar o caminho. No macOS e no Linux o caminho tem de começar com `/`; no
+macOS, como no Windows, maiúsculas não contam ao comparar pastas.
+
 
 ### Ligar e desligar pela linha de comando
 
@@ -306,7 +334,8 @@ Tudo é só leitura. A sala nunca escreve nos arquivos do Claude.
   subagente ao `tool_use` do Agent no transcript pai.
 - **Títulos:** na ordem:
   1. `title` do índice do app desktop em `%APPDATA%\Claude*\claude-code-sessions\<conta>\<org>\local_<sessionId>.json`
-     (o mesmo arquivo traz `cliSessionId`, `isArchived` e `lastActivityAt`);
+     (o mesmo arquivo traz `cliSessionId`, `isArchived` e `lastActivityAt`). No macOS a pasta é
+     `~/Library/Application Support/Claude*`; no Linux, `$XDG_CONFIG_HOME/Claude*` (ou `~/.config/Claude*`);
   2. a última linha `{"type":"custom-title","customTitle":...}` do JSONL (o app a repete a cada turno);
   3. `agent-name` ou `ai-title`;
   4. o começo da primeira mensagem.

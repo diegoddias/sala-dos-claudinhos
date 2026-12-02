@@ -1,6 +1,6 @@
 // Iniciador da sala do plugin: sobe o servidor empacotado DESACOPLADO de quem chamou (a conversa
 // pode fechar e o app pode desligar o painel: a sala continua no ar), reinicia numa versão nova,
-// põe uma conversa na lista e liga ou desliga o "sempre no ar" do Windows.
+// põe uma conversa na lista e liga ou desliga o "sempre no ar" (Windows, macOS e Linux).
 //
 // Quem chama: o comando /sala-dos-claudinhos do plugin ($.process.run) e a skill de instalação
 // (o próprio Claude, pelo terminal). Empacotado (com iniciar-cli.ts) como servidor/iniciar.mjs, ao
@@ -12,10 +12,12 @@
 // Mensagens em português para a pessoa; com --json, uma linha JSON { ok, estado, mensagem, url }.
 // Não manda nada para fora de 127.0.0.1.
 
-import { spawn, execFile } from 'node:child_process';
-import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { spawn, execFile, type SpawnOptions } from 'node:child_process';
+import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { desligarSempre, ligarSempre, nodeEstavel, registroDaVigia, type SistemaSempre } from './sempre.ts';
 import { TOKEN_DIR, TOKEN_FILE } from './token.ts';
 import { ALLOWLIST_FILE, readAllowlist, writeAllowlist } from './allowlist.ts';
 import { UUID, validarNome } from '../shared/ponte-lista.ts';
@@ -32,7 +34,7 @@ export type Sondagem =
   | { tipo: 'sala-antiga' }
   | { tipo: 'outro' };
 
-export type Estado = 'no-ar' | 'subiu' | 'antiga' | 'ocupada' | 'falhou' | 'desligada' | 'sempre-ligado' | 'sempre-desligado' | 'so-windows' | 'erro';
+export type Estado = 'no-ar' | 'subiu' | 'antiga' | 'ocupada' | 'falhou' | 'desligada' | 'sempre-ligado' | 'sempre-desligado' | 'sem-suporte' | 'erro';
 
 export interface Resultado {
   ok: boolean;
@@ -147,29 +149,40 @@ function abrirLog(): number {
 /** Onde a vigia do "sempre no ar" acha o node e o servidor (a pasta do plugin muda a cada versão). */
 export const ARQUIVO_SERVIDOR = join(TOKEN_DIR, 'servidor.json');
 
+/** O node que a vigia usa: no macOS e no Linux, um caminho que sobrevive a atualizar o Node. */
+function nodeDaVigia(): string {
+  return WINDOWS ? process.execPath : nodeEstavel(process.execPath, homedir(), (p) => realpathSync(p));
+}
+
 function gravarServidor(porta: number): void {
   try {
     mkdirSync(TOKEN_DIR, { recursive: true, mode: 0o700 });
-    writeFileSync(ARQUIVO_SERVIDOR, JSON.stringify({ node: process.execPath, servidor: caminhoDoServidor(), porta, versao: VERSAO }, null, 2) + '\n', 'utf8');
+    writeFileSync(ARQUIVO_SERVIDOR, JSON.stringify({ node: nodeDaVigia(), servidor: caminhoDoServidor(), porta, versao: VERSAO }, null, 2) + '\n', 'utf8');
   } catch {
     /* sem ele, a vigia usa o que já tinha */
   }
 }
 
 /**
- * Sobe o servidor desacoplado: processo próprio (detached), sem as saídas de quem chamou (vão para
- * o log), e solto (unref). Quem chamou pode sair e a sala fica.
+ * Como o servidor sobe desacoplado, igual nos três sistemas: processo próprio (detached: no macOS e
+ * no Linux, sessão e grupo próprios, longe dos sinais de quem chamou), sem as saídas de quem chamou
+ * (vão para o log) e sem console no Windows. Nada de cmd nem shell.
  */
+export function opcoesDoServidor(porta: number, fdLog: number, dir: string, env: NodeJS.ProcessEnv = process.env): SpawnOptions {
+  return {
+    cwd: dir,
+    detached: true,
+    stdio: ['ignore', fdLog, fdLog],
+    windowsHide: true,
+    env: { ...env, SALA_PORT: String(porta) },
+  };
+}
+
+/** Sobe o servidor desacoplado e solto (unref): quem chamou pode sair e a sala fica. */
 function iniciarServidor(porta: number): { saiu: () => number | null } {
   const fd = abrirLog();
   let codigo: number | null = null;
-  const filho = spawn(process.execPath, [caminhoDoServidor(), '--porta', String(porta)], {
-    cwd: TOKEN_DIR,
-    detached: true,
-    stdio: ['ignore', fd, fd],
-    windowsHide: true,
-    env: { ...process.env, SALA_PORT: String(porta) },
-  });
+  const filho = spawn(process.execPath, [caminhoDoServidor(), '--porta', String(porta)], opcoesDoServidor(porta, fd, TOKEN_DIR));
   filho.on('exit', (c) => (codigo = c ?? 1));
   filho.on('error', () => (codigo = 1));
   filho.unref();
@@ -178,6 +191,10 @@ function iniciarServidor(porta: number): { saiu: () => number | null } {
 }
 
 function vigiaInstalada(): boolean {
+  if (!WINDOWS) {
+    const registro = registroDaVigia(sistemaReal());
+    return !!registro && existsSync(registro);
+  }
   const atalho = pastaInicializar();
   return !!atalho && existsSync(join(atalho, ATALHO_SEMPRE));
 }
@@ -295,9 +312,49 @@ function pastaInicializar(): string | null {
 /** Aspas simples do PowerShell: dobra as de dentro. */
 const ps = (s: string) => `'${s.replace(/'/g, "''")}'`;
 
+// ---- "sempre no ar" no macOS e no Linux: LaunchAgent ou systemd do usuário (sempre.ts) ----
+
+function sistemaReal(): SistemaSempre {
+  return {
+    plataforma: process.platform,
+    home: homedir(),
+    uid: typeof process.getuid === 'function' ? process.getuid() : 0,
+    dirSala: TOKEN_DIR,
+    ...(process.env.XDG_CONFIG_HOME ? { xdgConfig: process.env.XDG_CONFIG_HOME } : {}),
+    existe: (p) => existsSync(p),
+    escrever: (p, texto) => {
+      mkdirSync(dirname(p), { recursive: true });
+      writeFileSync(p, texto, 'utf8');
+    },
+    copiar: (de, para) => {
+      mkdirSync(dirname(para), { recursive: true, mode: 0o700 });
+      copyFileSync(de, para);
+    },
+    apagar: (p) => {
+      try {
+        unlinkSync(p);
+      } catch {
+        /* já não existe */
+      }
+    },
+    realpath: (p) => realpathSync(p),
+    rodar: (cmd, args) => rodar(cmd, args),
+  };
+}
+
+async function sempreUnix(porta: number): Promise<Resultado> {
+  gravarServidor(porta);
+  return ligarSempre(sistemaReal(), {
+    node: process.execPath,
+    origemVigia: fileURLToPath(new URL('./vigia.mjs', import.meta.url)),
+    url: urlDaSala(porta),
+  }).then((r) => (r.ok ? { ...r, url: urlDaSala(porta) } : r));
+}
+
 async function sempre(porta: number): Promise<Resultado> {
+  if (!WINDOWS) return sempreUnix(porta);
   const inicio = pastaInicializar();
-  if (!inicio) return { ok: false, estado: 'so-windows', mensagem: 'O "sempre no ar" só existe no Windows. Neste sistema, rode /sala-dos-claudinhos quando quiser a sala.' };
+  if (!inicio) return { ok: false, estado: 'falhou', mensagem: 'Não achei a pasta Inicializar do Windows (falta a variável APPDATA).' };
   const origem = fileURLToPath(new URL('./vigia.ps1', import.meta.url));
   if (!existsSync(origem)) return { ok: false, estado: 'falhou', mensagem: 'A vigia não está na pasta do plugin. Reinstale o plugin.' };
   mkdirSync(TOKEN_DIR, { recursive: true, mode: 0o700 });
@@ -337,8 +394,10 @@ async function sempre(porta: number): Promise<Resultado> {
 }
 
 async function sempreDesligar(): Promise<Resultado> {
+  if (!WINDOWS) return desligarSempre(sistemaReal());
   const inicio = pastaInicializar();
-  if (!inicio) return { ok: true, estado: 'so-windows', mensagem: 'O "sempre no ar" só existe no Windows; não há nada para desligar aqui.' };
+  if (!inicio) return { ok: true, estado: 'sempre-desligado', mensagem: 'O "sempre no ar" já estava desligado.' };
+
   const atalho = join(inicio, ATALHO_SEMPRE);
   const tinha = existsSync(atalho);
   if (tinha) unlinkSync(atalho);

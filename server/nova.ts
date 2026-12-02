@@ -8,7 +8,6 @@
 // Achou: entra na lista da ponte pelo mesmo caminho do "Chamar". Expirou: só descarta.
 
 import { realpathSync, statSync } from 'node:fs';
-import { isAbsolute } from 'node:path';
 import type { SessionInfo } from '../shared/types.ts';
 import { CONTROLE, validarNome } from '../shared/ponte-lista.ts';
 
@@ -19,6 +18,15 @@ export const MAX_PASTAS = 150;
 
 const UNC = /^[\\/]{2}/;
 const DRIVE = /^[A-Za-z]:[\\/]/;
+
+/**
+ * O sistema das regras de caminho: o nome do Node ('win32', 'darwin', 'linux'...) ou, como antes,
+ * true para Windows e false para os outros.
+ */
+export type SistemaPasta = boolean | NodeJS.Platform;
+const ehWindows = (s: SistemaPasta) => s === true || s === 'win32';
+/** o disco padrão do macOS (APFS) e o do Windows não diferenciam maiúsculas */
+const semCaixa = (s: SistemaPasta) => ehWindows(s) || s === 'darwin';
 
 export interface FsPasta {
   /** lança se não existir */
@@ -33,14 +41,16 @@ export const fsReal: FsPasta = {
 };
 
 /** Caminho absoluto de uma pasta que existe, normalizado; nada de rede (UNC) nem caractere de controle. */
-export function validarPasta(raw: unknown, fs: FsPasta = fsReal, win = process.platform === 'win32'): { ok: true; pasta: string } | { ok: false; erro: string } {
+export function validarPasta(raw: unknown, fs: FsPasta = fsReal, sistema: SistemaPasta = process.platform): { ok: true; pasta: string } | { ok: false; erro: string } {
+  const win = ehWindows(sistema);
   if (typeof raw !== 'string') return { ok: false, erro: 'pasta inválida' };
   if (raw.length > MAX_PASTA) return { ok: false, erro: 'caminho comprido demais' };
   if (CONTROLE.test(raw)) return { ok: false, erro: 'caminho com caractere de controle' };
   const p = raw.trim().replace(/^"(.*)"$/, '$1');
   if (!p) return { ok: false, erro: 'escolha ou digite uma pasta' };
   if (UNC.test(p)) return { ok: false, erro: 'pasta de rede não vale; use uma pasta deste PC' };
-  if (win ? !DRIVE.test(p) : !isAbsolute(p)) return { ok: false, erro: 'use o caminho completo (ex.: C:\\Projetos\\projeto)' };
+  if (win ? !DRIVE.test(p) : !p.startsWith('/'))
+    return { ok: false, erro: win ? 'use o caminho completo (ex.: C:\\Projetos\\projeto)' : `use o caminho completo (ex.: ${sistema === 'darwin' ? '/Users' : '/home'}/voce/projeto)` };
   let real: string;
   try {
     if (!fs.isDir(p)) return { ok: false, erro: 'isso não é uma pasta' };
@@ -75,39 +85,46 @@ export function urlNova(pasta: string, primeira?: string): string {
   return `claude://code/new?folder=${encodeURIComponent(pasta)}${primeira ? `&q=${encodeURIComponent(primeira)}` : ''}`;
 }
 
-/** Mesma pasta? No Windows sem diferenciar maiúsculas nem o tipo de barra, e sem barra no fim. */
-export function mesmaPasta(a: string | undefined, b: string | undefined, win = process.platform === 'win32'): boolean {
+/**
+ * Mesma pasta? Sem barra no fim. No Windows sem diferenciar maiúsculas nem o tipo de barra; no
+ * macOS sem diferenciar maiúsculas (o disco padrão não diferencia); no Linux, exata.
+ */
+export function mesmaPasta(a: string | undefined, b: string | undefined, sistema: SistemaPasta = process.platform): boolean {
   if (!a || !b) return false;
+  const win = ehWindows(sistema);
+  const caixa = !semCaixa(sistema);
   const norm = (p: string) => {
     let s = win ? p.replace(/\//g, '\\') : p;
     while (s.length > 1 && /[\\/]$/.test(s) && !(win && /^[A-Za-z]:\\$/.test(s))) s = s.slice(0, -1);
-    return win ? s.toLowerCase() : s;
+    return caixa ? s : s.toLowerCase();
   };
   return norm(a) === norm(b);
 }
 
 /**
  * A sessão nasceu nessa pasta? Igual a ela, ou numa cópia de trabalho que o app cria dentro dela
- * (<pasta>\.claude\worktrees\<nome>) quando a pasta é um repositório git.
+ * (<pasta>\.claude\worktrees\<nome> no Windows, <pasta>/.claude/worktrees/<nome> no macOS e no
+ * Linux) quando a pasta é um repositório git.
  */
-export function nasceuNaPasta(cwd: string | undefined, pasta: string, win = process.platform === 'win32'): boolean {
+export function nasceuNaPasta(cwd: string | undefined, pasta: string, sistema: SistemaPasta = process.platform): boolean {
   if (!cwd) return false;
-  if (mesmaPasta(cwd, pasta, win)) return true;
+  if (mesmaPasta(cwd, pasta, sistema)) return true;
+  const win = ehWindows(sistema);
   const sep = win ? '\\' : '/';
   const c = win ? cwd.replace(/\//g, '\\') : cwd;
   const meio = `${sep}.claude${sep}worktrees${sep}`;
   const i = c.toLowerCase().lastIndexOf(meio);
   if (i <= 0) return false;
   const resto = c.slice(i + meio.length);
-  return resto.length > 0 && !resto.includes(sep) && mesmaPasta(c.slice(0, i), pasta, win);
+  return resto.length > 0 && !resto.includes(sep) && mesmaPasta(c.slice(0, i), pasta, sistema);
 }
 
 /** As pastas de trabalho das sessões locais, sem repetir, mais recentes primeiro. */
-export function pastasConhecidas(snapshot: readonly SessionInfo[], win = process.platform === 'win32'): Array<{ pasta: string; lastActivity: number }> {
+export function pastasConhecidas(snapshot: readonly SessionInfo[], sistema: SistemaPasta = process.platform): Array<{ pasta: string; lastActivity: number }> {
   const out: Array<{ pasta: string; lastActivity: number }> = [];
   for (const s of [...snapshot].sort((a, b) => b.lastActivity - a.lastActivity)) {
     if (!s.cwd || CONTROLE.test(s.cwd) || UNC.test(s.cwd)) continue;
-    if (out.some((o) => mesmaPasta(o.pasta, s.cwd, win))) continue;
+    if (out.some((o) => mesmaPasta(o.pasta, s.cwd, sistema))) continue;
     out.push({ pasta: s.cwd, lastActivity: s.lastActivity });
     if (out.length >= MAX_PASTAS) break;
   }
@@ -121,11 +138,13 @@ export interface PedidoNova {
   expiraEm: number;
   /** as sessões que já existiam quando o pedido foi feito (nenhuma delas pode ser "a nova") */
   antes: ReadonlySet<string>;
+  /** sem app desktop: a pessoa abre a conversa no terminal (`claude` na pasta) */
+  modo?: 'terminal';
 }
 
 /** Como a sala mostra o pedido e o último resultado (sem os ids de antes). */
 export interface EstadoNova {
-  pedido?: { pasta: string; nome?: string; pedidoEm: number; expiraEm: number };
+  pedido?: { pasta: string; nome?: string; pedidoEm: number; expiraEm: number; modo?: 'terminal'; comando?: string };
   resultado?: { tipo: 'entrou'; id: string; rotulo: string; em: number } | { tipo: 'expirou' | 'falhou'; erro?: string; em: number };
 }
 
@@ -153,12 +172,13 @@ export function acharNova(
   snapshot: readonly SessionInfo[],
   naLista: ReadonlyMap<string, unknown>,
   criadaEm: (id: string) => number | undefined,
-  win = process.platform === 'win32',
+  sistema: SistemaPasta = process.platform,
 ): SessionInfo | null {
   const achadas = snapshot.filter((s) => {
     const id = s.id.toLowerCase();
     if (pedido.antes.has(id) || naLista.has(id)) return false;
-    if (!nasceuNaPasta(s.cwd, pedido.pasta, win)) return false;
+    if (!nasceuNaPasta(s.cwd, pedido.pasta, sistema)) return false;
+
     const nasceu = criadaEm(id) || s.lastActivity;
     return nasceu >= pedido.pedidoEm;
   });

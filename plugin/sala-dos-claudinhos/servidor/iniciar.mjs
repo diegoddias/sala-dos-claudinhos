@@ -1,10 +1,154 @@
-// Sala dos Claudinhos 0.2.0: gerado por npm run plugin a partir do código. Não edite aqui.
+// Sala dos Claudinhos 0.3.0: gerado por npm run plugin a partir do código. Não edite aqui.
 
 // server/iniciar.ts
 import { spawn, execFile } from "node:child_process";
-import { closeSync, copyFileSync, existsSync, mkdirSync as mkdirSync2, openSync, readFileSync as readFileSync2, statSync, unlinkSync, writeFileSync as writeFileSync2 } from "node:fs";
-import { join as join3 } from "node:path";
+import { closeSync, copyFileSync, existsSync, mkdirSync as mkdirSync2, openSync, readFileSync as readFileSync2, realpathSync, statSync, unlinkSync, writeFileSync as writeFileSync2 } from "node:fs";
+import { homedir as homedir2 } from "node:os";
+import { dirname as dirname2, join as join3 } from "node:path";
 import { fileURLToPath } from "node:url";
+
+// server/sempre.ts
+import { posix } from "node:path";
+var ROTULO = "io.github.diegoddias.sala-dos-claudinhos";
+var UNIDADE = "sala-dos-claudinhos.service";
+function caminhoDoPlist(home) {
+  return posix.join(home, "Library", "LaunchAgents", `${ROTULO}.plist`);
+}
+function caminhoDaUnidade(home, xdgConfig) {
+  const base = xdgConfig && xdgConfig.startsWith("/") ? xdgConfig : posix.join(home, ".config");
+  return posix.join(base, "systemd", "user", UNIDADE);
+}
+function registroDaVigia(s) {
+  if (s.plataforma === "darwin") return caminhoDoPlist(s.home);
+  if (s.plataforma === "linux") return caminhoDaUnidade(s.home, s.xdgConfig);
+  return null;
+}
+function nodeEstavel(execPath, home, realpath) {
+  const atalhos = ["/opt/homebrew/bin/node", "/usr/local/bin/node", posix.join(home, ".local", "node", "bin", "node"), "/usr/bin/node"];
+  if (atalhos.includes(execPath)) return execPath;
+  let real;
+  try {
+    real = realpath(execPath);
+  } catch {
+    return execPath;
+  }
+  for (const a of atalhos) {
+    try {
+      if (realpath(a) === real) return a;
+    } catch {
+    }
+  }
+  return execPath;
+}
+var xml = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
+function plistDaVigia(o) {
+  const log = posix.join(o.dirSala, "sala.log");
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>${ROTULO}</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>${xml(o.node)}</string>
+    <string>${xml(o.vigia)}</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>${xml(o.dirSala)}</string>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>AbandonProcessGroup</key>
+  <true/>
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>StandardOutPath</key>
+  <string>${xml(log)}</string>
+  <key>StandardErrorPath</key>
+  <string>${xml(log)}</string>
+</dict>
+</plist>
+`;
+}
+var aspasSystemd = (s) => `"${s.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/%/g, "%%")}"`;
+function unidadeDaVigia(o) {
+  const log = posix.join(o.dirSala, "sala.log").replace(/%/g, "%%");
+  return `[Unit]
+Description=Sala dos Claudinhos (vigia do "sempre no ar")
+
+[Service]
+ExecStart=${aspasSystemd(o.node)} ${aspasSystemd(o.vigia)}
+WorkingDirectory=${aspasSystemd(o.dirSala)}
+Restart=always
+RestartSec=5
+KillMode=process
+StandardOutput=append:${log}
+StandardError=append:${log}
+
+[Install]
+WantedBy=default.target
+`;
+}
+async function ligarSempre(s, o) {
+  const registro = registroDaVigia(s);
+  if (!registro) return { ok: false, estado: "sem-suporte", mensagem: 'O "sempre no ar" existe no Windows, no macOS e no Linux; neste sistema, rode /sala-dos-claudinhos quando quiser a sala.' };
+  if (!s.existe(o.origemVigia)) return { ok: false, estado: "falhou", mensagem: "A vigia n\xE3o est\xE1 na pasta do plugin. Reinstale o plugin." };
+  const vigia = posix.join(s.dirSala, "vigia.mjs");
+  s.copiar(o.origemVigia, vigia);
+  const node = nodeEstavel(o.node, s.home, s.realpath);
+  const tirar = `Para tirar: /sala-dos-claudinhos sempre desligar`;
+  if (s.plataforma === "darwin") {
+    s.escrever(registro, plistDaVigia({ node, vigia, dirSala: s.dirSala }));
+    await s.rodar("launchctl", ["bootout", `gui/${s.uid}/${ROTULO}`]);
+    let r2 = await s.rodar("launchctl", ["bootstrap", `gui/${s.uid}`, registro]);
+    if (r2.codigo !== 0) r2 = await s.rodar("launchctl", ["load", "-w", registro]);
+    if (r2.codigo !== 0) return { ok: false, estado: "falhou", mensagem: `N\xE3o consegui registrar a sala no launchd (launchctl). O arquivo ficou em ${registro}.` };
+    return { ok: true, estado: "sempre-ligado", mensagem: `Pronto: a sala sobe sozinha quando voc\xEA entra no Mac e volta se cair. Endere\xE7o: ${o.url}
+${tirar}` };
+  }
+  const tinha = s.existe(registro);
+  s.escrever(registro, unidadeDaVigia({ node, vigia, dirSala: s.dirSala }));
+  await s.rodar("systemctl", ["--user", "daemon-reload"]);
+  const r = await s.rodar("systemctl", ["--user", "enable", "--now", UNIDADE]);
+  if (r.codigo !== 0) {
+    s.apagar(registro);
+    await s.rodar("systemctl", ["--user", "daemon-reload"]);
+    return {
+      ok: false,
+      estado: "falhou",
+      mensagem: "N\xE3o consegui ligar a vigia no systemd do usu\xE1rio (systemctl --user). Sem o systemd, rode /sala-dos-claudinhos quando quiser a sala."
+    };
+  }
+  if (tinha) await s.rodar("systemctl", ["--user", "restart", UNIDADE]);
+  return {
+    ok: true,
+    estado: "sempre-ligado",
+    mensagem: `Pronto: a sala sobe sozinha quando voc\xEA entra no computador e volta se cair. Endere\xE7o: ${o.url}
+Para ela ficar no ar mesmo sem voc\xEA entrar: loginctl enable-linger
+${tirar}`
+  };
+}
+async function desligarSempre(s) {
+  const registro = registroDaVigia(s);
+  if (!registro) return { ok: true, estado: "sem-suporte", mensagem: 'O "sempre no ar" n\xE3o existe neste sistema; n\xE3o h\xE1 nada para desligar aqui.' };
+  const tinha = s.existe(registro);
+  if (s.plataforma === "darwin") {
+    const r = await s.rodar("launchctl", ["bootout", `gui/${s.uid}/${ROTULO}`]);
+    if (r.codigo !== 0 && tinha) await s.rodar("launchctl", ["unload", "-w", registro]);
+  } else {
+    await s.rodar("systemctl", ["--user", "disable", "--now", UNIDADE]);
+  }
+  if (tinha) s.apagar(registro);
+  if (s.plataforma === "linux") await s.rodar("systemctl", ["--user", "daemon-reload"]);
+  const onde = s.plataforma === "darwin" ? "quando voc\xEA entra no Mac" : "quando voc\xEA entra no computador";
+  return {
+    ok: true,
+    estado: "sempre-desligado",
+    mensagem: `${tinha ? `Pronto: a sala n\xE3o sobe mais sozinha ${onde}.` : 'O "sempre no ar" j\xE1 estava desligado.'} A sala que estiver no ar continua at\xE9 voc\xEA desligar o computador.`
+  };
+}
 
 // server/token.ts
 import { homedir } from "node:os";
@@ -82,7 +226,7 @@ function writeAllowlist(entries, file = ALLOWLIST_FILE) {
 }
 
 // server/versao.ts
-var VERSAO = true ? "0.2.0" : doPackageJson();
+var VERSAO = true ? "0.3.0" : doPackageJson();
 function compararVersoes(a, b) {
   const pa = a.split(/[.+-]/).slice(0, 3).map((x) => Number.parseInt(x, 10) || 0);
   const pb = b.split(/[.+-]/).slice(0, 3).map((x) => Number.parseInt(x, 10) || 0);
@@ -188,23 +332,29 @@ function abrirLog() {
   return openSync(log, "a");
 }
 var ARQUIVO_SERVIDOR = join3(TOKEN_DIR, "servidor.json");
+function nodeDaVigia() {
+  return WINDOWS ? process.execPath : nodeEstavel(process.execPath, homedir2(), (p) => realpathSync(p));
+}
 function gravarServidor(porta) {
   try {
     mkdirSync2(TOKEN_DIR, { recursive: true, mode: 448 });
-    writeFileSync2(ARQUIVO_SERVIDOR, JSON.stringify({ node: process.execPath, servidor: caminhoDoServidor(), porta, versao: VERSAO }, null, 2) + "\n", "utf8");
+    writeFileSync2(ARQUIVO_SERVIDOR, JSON.stringify({ node: nodeDaVigia(), servidor: caminhoDoServidor(), porta, versao: VERSAO }, null, 2) + "\n", "utf8");
   } catch {
   }
+}
+function opcoesDoServidor(porta, fdLog, dir, env = process.env) {
+  return {
+    cwd: dir,
+    detached: true,
+    stdio: ["ignore", fdLog, fdLog],
+    windowsHide: true,
+    env: { ...env, SALA_PORT: String(porta) }
+  };
 }
 function iniciarServidor(porta) {
   const fd = abrirLog();
   let codigo = null;
-  const filho = spawn(process.execPath, [caminhoDoServidor(), "--porta", String(porta)], {
-    cwd: TOKEN_DIR,
-    detached: true,
-    stdio: ["ignore", fd, fd],
-    windowsHide: true,
-    env: { ...process.env, SALA_PORT: String(porta) }
-  });
+  const filho = spawn(process.execPath, [caminhoDoServidor(), "--porta", String(porta)], opcoesDoServidor(porta, fd, TOKEN_DIR));
   filho.on("exit", (c) => codigo = c ?? 1);
   filho.on("error", () => codigo = 1);
   filho.unref();
@@ -212,6 +362,10 @@ function iniciarServidor(porta) {
   return { saiu: () => codigo };
 }
 function vigiaInstalada() {
+  if (!WINDOWS) {
+    const registro = registroDaVigia(sistemaReal());
+    return !!registro && existsSync(registro);
+  }
   const atalho = pastaInicializar();
   return !!atalho && existsSync(join3(atalho, ATALHO_SEMPRE));
 }
@@ -311,9 +465,44 @@ function pastaInicializar() {
   return join3(process.env.APPDATA, "Microsoft", "Windows", "Start Menu", "Programs", "Startup");
 }
 var ps = (s) => `'${s.replace(/'/g, "''")}'`;
+function sistemaReal() {
+  return {
+    plataforma: process.platform,
+    home: homedir2(),
+    uid: typeof process.getuid === "function" ? process.getuid() : 0,
+    dirSala: TOKEN_DIR,
+    ...process.env.XDG_CONFIG_HOME ? { xdgConfig: process.env.XDG_CONFIG_HOME } : {},
+    existe: (p) => existsSync(p),
+    escrever: (p, texto) => {
+      mkdirSync2(dirname2(p), { recursive: true });
+      writeFileSync2(p, texto, "utf8");
+    },
+    copiar: (de, para) => {
+      mkdirSync2(dirname2(para), { recursive: true, mode: 448 });
+      copyFileSync(de, para);
+    },
+    apagar: (p) => {
+      try {
+        unlinkSync(p);
+      } catch {
+      }
+    },
+    realpath: (p) => realpathSync(p),
+    rodar: (cmd, args) => rodar(cmd, args)
+  };
+}
+async function sempreUnix(porta) {
+  gravarServidor(porta);
+  return ligarSempre(sistemaReal(), {
+    node: process.execPath,
+    origemVigia: fileURLToPath(new URL("./vigia.mjs", import.meta.url)),
+    url: urlDaSala(porta)
+  }).then((r) => r.ok ? { ...r, url: urlDaSala(porta) } : r);
+}
 async function sempre(porta) {
+  if (!WINDOWS) return sempreUnix(porta);
   const inicio = pastaInicializar();
-  if (!inicio) return { ok: false, estado: "so-windows", mensagem: 'O "sempre no ar" s\xF3 existe no Windows. Neste sistema, rode /sala-dos-claudinhos quando quiser a sala.' };
+  if (!inicio) return { ok: false, estado: "falhou", mensagem: "N\xE3o achei a pasta Inicializar do Windows (falta a vari\xE1vel APPDATA)." };
   const origem = fileURLToPath(new URL("./vigia.ps1", import.meta.url));
   if (!existsSync(origem)) return { ok: false, estado: "falhou", mensagem: "A vigia n\xE3o est\xE1 na pasta do plugin. Reinstale o plugin." };
   mkdirSync2(TOKEN_DIR, { recursive: true, mode: 448 });
@@ -346,8 +535,9 @@ Para tirar: /sala-dos-claudinhos sempre desligar`
   };
 }
 async function sempreDesligar() {
+  if (!WINDOWS) return desligarSempre(sistemaReal());
   const inicio = pastaInicializar();
-  if (!inicio) return { ok: true, estado: "so-windows", mensagem: 'O "sempre no ar" s\xF3 existe no Windows; n\xE3o h\xE1 nada para desligar aqui.' };
+  if (!inicio) return { ok: true, estado: "sempre-desligado", mensagem: 'O "sempre no ar" j\xE1 estava desligado.' };
   const atalho = join3(inicio, ATALHO_SEMPRE);
   const tinha = existsSync(atalho);
   if (tinha) unlinkSync(atalho);

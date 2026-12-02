@@ -1,8 +1,7 @@
-// Sala dos Claudinhos 0.2.0: gerado por npm run plugin a partir do código. Não edite aqui.
+// Sala dos Claudinhos 0.3.0: gerado por npm run plugin a partir do código. Não edite aqui.
 
 // server/index.ts
 import { createServer } from "node:http";
-import { execFile as execFile2 } from "node:child_process";
 import { existsSync as existsSync3 } from "node:fs";
 import { join as join10, normalize as normalize2 } from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
@@ -57,7 +56,7 @@ function isCostume(v) {
 // server/files.ts
 import { openSync, readSync, closeSync, statSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 
 // shared/types.ts
 function navegadorDaFerramenta(nome) {
@@ -519,13 +518,17 @@ function extractMessages(entries, limit = 50) {
 // server/files.ts
 var CLAUDE_DIR = process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
 var PROJECTS_DIR = join(CLAUDE_DIR, "projects");
-function desktopSessionRoots() {
-  const appData = process.env.APPDATA;
-  if (!appData) return [];
+function pastaDosApps(plataforma = process.platform, env = process.env, home = homedir()) {
+  if (plataforma === "win32") return env.APPDATA || void 0;
+  if (plataforma === "darwin") return posix.join(home, "Library", "Application Support");
+  return env.XDG_CONFIG_HOME || posix.join(home, ".config");
+}
+function desktopSessionRoots(base = pastaDosApps()) {
+  if (!base) return [];
   const roots = [];
-  for (const name of safeReaddir(appData)) {
+  for (const name of safeReaddir(base)) {
     if (!/^Claude/i.test(name)) continue;
-    const dir = join(appData, name, "claude-code-sessions");
+    const dir = join(base, name, "claude-code-sessions");
     if (isDir(dir)) roots.push(dir);
   }
   return roots;
@@ -1001,7 +1004,7 @@ function ensureToken(file = TOKEN_FILE) {
 
 // server/versao.ts
 var EMPACOTADO = true;
-var VERSAO = true ? "0.2.0" : doPackageJson();
+var VERSAO = true ? "0.3.0" : doPackageJson();
 
 // server/config.ts
 var CONFIG_PATH = process.env.SALA_CONFIG || (EMPACOTADO ? join4(TOKEN_DIR, "config.json") : fileURLToPath(new URL("../config.local.json", import.meta.url)));
@@ -2269,26 +2272,67 @@ function tirar(file, rawId) {
   return { ok: true, entry };
 }
 
+// server/plataforma.ts
+import { execFile, execFileSync } from "node:child_process";
+function comandoAbrirLink(url, plataforma = process.platform) {
+  if (plataforma === "win32") return ["rundll32.exe", ["url.dll,FileProtocolHandler", url]];
+  if (plataforma === "darwin") return ["open", [url]];
+  return ["xdg-open", [url]];
+}
+var LINK_NOVA = /^claude:\/\/code\/new\?folder=[^\s"]+$/;
+var executarReal = (cmd, args, cb) => {
+  execFile(cmd, args, { windowsHide: true }, (err) => cb(err));
+};
+function abrirLink(url, plataforma = process.platform, executar = executarReal) {
+  if (!LINK_NOVA.test(url)) throw new Error("link inesperado");
+  const [cmd, args] = comandoAbrirLink(url, plataforma);
+  executar(cmd, args, (err) => {
+    if (err) console.error("[sala] n\xE3o abri o app:", err.name);
+  });
+}
+var consultarReal = (cmd, args) => execFileSync(cmd, args, { encoding: "utf8", timeout: 3e3, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
+function linkClaudeTemDono(plataforma = process.platform, consultar = consultarReal) {
+  if (plataforma === "win32" || plataforma === "darwin") return true;
+  try {
+    return consultar("xdg-mime", ["query", "default", "x-scheme-handler/claude"]).trim().length > 0;
+  } catch {
+    return false;
+  }
+}
+function modoNova(temLista, plataforma = process.platform, consultar) {
+  if (!temLista) return "desligada";
+  return linkClaudeTemDono(plataforma, consultar) ? "app" : "terminal";
+}
+function aspasSh(s) {
+  return `'${s.replace(/'/g, `'\\''`)}'`;
+}
+function comandoTerminal(pasta) {
+  return `cd ${aspasSh(pasta)} && claude`;
+}
+
 // server/nova.ts
 import { realpathSync as realpathSync2, statSync as statSync3 } from "node:fs";
-import { isAbsolute } from "node:path";
 var NOVA_EXPIRA_MS = 15 * 6e4;
 var MAX_PASTA = 1024;
 var MAX_PASTAS = 150;
 var UNC = /^[\\/]{2}/;
 var DRIVE = /^[A-Za-z]:[\\/]/;
+var ehWindows = (s) => s === true || s === "win32";
+var semCaixa = (s) => ehWindows(s) || s === "darwin";
 var fsReal = {
   isDir: (p) => statSync3(p).isDirectory(),
   realpath: (p) => realpathSync2.native(p)
 };
-function validarPasta(raw, fs = fsReal, win = process.platform === "win32") {
+function validarPasta(raw, fs = fsReal, sistema = process.platform) {
+  const win = ehWindows(sistema);
   if (typeof raw !== "string") return { ok: false, erro: "pasta inv\xE1lida" };
   if (raw.length > MAX_PASTA) return { ok: false, erro: "caminho comprido demais" };
   if (CONTROLE.test(raw)) return { ok: false, erro: "caminho com caractere de controle" };
   const p = raw.trim().replace(/^"(.*)"$/, "$1");
   if (!p) return { ok: false, erro: "escolha ou digite uma pasta" };
   if (UNC.test(p)) return { ok: false, erro: "pasta de rede n\xE3o vale; use uma pasta deste PC" };
-  if (win ? !DRIVE.test(p) : !isAbsolute(p)) return { ok: false, erro: "use o caminho completo (ex.: C:\\Projetos\\projeto)" };
+  if (win ? !DRIVE.test(p) : !p.startsWith("/"))
+    return { ok: false, erro: win ? "use o caminho completo (ex.: C:\\Projetos\\projeto)" : `use o caminho completo (ex.: ${sistema === "darwin" ? "/Users" : "/home"}/voce/projeto)` };
   let real;
   try {
     if (!fs.isDir(p)) return { ok: false, erro: "isso n\xE3o \xE9 uma pasta" };
@@ -2313,31 +2357,34 @@ function validarPrimeira(raw) {
 function urlNova(pasta, primeira) {
   return `claude://code/new?folder=${encodeURIComponent(pasta)}${primeira ? `&q=${encodeURIComponent(primeira)}` : ""}`;
 }
-function mesmaPasta(a, b, win = process.platform === "win32") {
+function mesmaPasta(a, b, sistema = process.platform) {
   if (!a || !b) return false;
+  const win = ehWindows(sistema);
+  const caixa = !semCaixa(sistema);
   const norm2 = (p) => {
     let s = win ? p.replace(/\//g, "\\") : p;
     while (s.length > 1 && /[\\/]$/.test(s) && !(win && /^[A-Za-z]:\\$/.test(s))) s = s.slice(0, -1);
-    return win ? s.toLowerCase() : s;
+    return caixa ? s : s.toLowerCase();
   };
   return norm2(a) === norm2(b);
 }
-function nasceuNaPasta(cwd, pasta, win = process.platform === "win32") {
+function nasceuNaPasta(cwd, pasta, sistema = process.platform) {
   if (!cwd) return false;
-  if (mesmaPasta(cwd, pasta, win)) return true;
+  if (mesmaPasta(cwd, pasta, sistema)) return true;
+  const win = ehWindows(sistema);
   const sep = win ? "\\" : "/";
   const c = win ? cwd.replace(/\//g, "\\") : cwd;
   const meio = `${sep}.claude${sep}worktrees${sep}`;
   const i = c.toLowerCase().lastIndexOf(meio);
   if (i <= 0) return false;
   const resto = c.slice(i + meio.length);
-  return resto.length > 0 && !resto.includes(sep) && mesmaPasta(c.slice(0, i), pasta, win);
+  return resto.length > 0 && !resto.includes(sep) && mesmaPasta(c.slice(0, i), pasta, sistema);
 }
-function pastasConhecidas(snapshot, win = process.platform === "win32") {
+function pastasConhecidas(snapshot, sistema = process.platform) {
   const out = [];
   for (const s of [...snapshot].sort((a, b) => b.lastActivity - a.lastActivity)) {
     if (!s.cwd || CONTROLE.test(s.cwd) || UNC.test(s.cwd)) continue;
-    if (out.some((o) => mesmaPasta(o.pasta, s.cwd, win))) continue;
+    if (out.some((o) => mesmaPasta(o.pasta, s.cwd, sistema))) continue;
     out.push({ pasta: s.cwd, lastActivity: s.lastActivity });
     if (out.length >= MAX_PASTAS) break;
   }
@@ -2357,11 +2404,11 @@ function novoPedido(pasta, nome, snapshot, agora) {
     }
   };
 }
-function acharNova(pedido, snapshot, naLista, criadaEm, win = process.platform === "win32") {
+function acharNova(pedido, snapshot, naLista, criadaEm, sistema = process.platform) {
   const achadas = snapshot.filter((s) => {
     const id = s.id.toLowerCase();
     if (pedido.antes.has(id) || naLista.has(id)) return false;
-    if (!nasceuNaPasta(s.cwd, pedido.pasta, win)) return false;
+    if (!nasceuNaPasta(s.cwd, pedido.pasta, sistema)) return false;
     const nasceu = criadaEm(id) || s.lastActivity;
     return nasceu >= pedido.pedidoEm;
   });
@@ -2496,12 +2543,22 @@ data: ${JSON.stringify(data)}
     } catch {
     }
   }
+  const sistema = deps.plataforma ?? process.platform;
   let pedidoNova = null;
   let resultadoNova;
   function estadoNova() {
     const p = pedidoNova;
     return {
-      ...p ? { pedido: { pasta: p.pasta, ...p.nome ? { nome: p.nome } : {}, pedidoEm: p.pedidoEm, expiraEm: p.expiraEm } } : {},
+      ...p ? {
+        pedido: {
+          pasta: p.pasta,
+          ...p.nome ? { nome: p.nome } : {},
+          pedidoEm: p.pedidoEm,
+          expiraEm: p.expiraEm,
+          // pelo terminal: o comando que a pessoa roda na pasta (o app não está lá para abrir)
+          ...p.modo === "terminal" ? { modo: "terminal", comando: comandoTerminal(p.pasta) } : {}
+        }
+      } : {},
       ...resultadoNova ? { resultado: resultadoNova } : {}
     };
   }
@@ -2515,7 +2572,7 @@ data: ${JSON.stringify(data)}
       broadcast("ponte-nova", estadoNova());
       return;
     }
-    const s = acharNova(p, store2.getSnapshot(), allowlist.get(), (id2) => store2.criadaEm?.(id2));
+    const s = acharNova(p, store2.getSnapshot(), allowlist.get(), (id2) => store2.criadaEm?.(id2), sistema);
     if (!s) return;
     const id = s.id.toLowerCase();
     const r = chamar(deps.allowlistFile, id, p.nome, (x) => store2.has(x));
@@ -2774,44 +2831,47 @@ data: ${JSON.stringify(data)}
       return send(res, 200, { candidatas: candidatas(store2.getSnapshot(), allowlist.get(), Date.now()) });
     }
     if (path === "/api/ponte/pastas" && req.method === "GET") {
-      return send(res, 200, { pastas: pastasConhecidas(store2.getSnapshot()) });
+      return send(res, 200, { pastas: pastasConhecidas(store2.getSnapshot(), sistema) });
     }
     if (path === "/api/ponte/nova" && req.method === "GET") {
       verificarNova();
       return send(res, 200, estadoNova());
     }
     if (path === "/api/ponte/nova" && req.method === "POST") {
-      if (!deps.allowlistFile || !deps.abrirLink)
-        return send(res, 503, { erro: process.platform === "win32" ? "conversa nova pela sala est\xE1 desligada" : "conversa nova pelo app s\xF3 funciona no Windows" });
+      if (!deps.allowlistFile || !deps.abrirLink && !deps.novaPeloTerminal) return send(res, 503, { erro: "conversa nova pela sala est\xE1 desligada" });
       const b = await readJsonBody(req);
-      const v = validarPasta(b.pasta, deps.fsPasta ?? fsReal);
+      const v = validarPasta(b.pasta, deps.fsPasta ?? fsReal, sistema);
       if (!v.ok) return send(res, 400, { erro: v.erro });
       const n = novoPedido(v.pasta, b.nome, store2.getSnapshot(), agora());
       if (!n.ok) return send(res, 400, { erro: n.erro });
       const primeira = validarPrimeira(b.primeira);
       if (!primeira.ok) return send(res, 400, { erro: primeira.erro });
-      try {
-        await deps.abrirLink(urlNova(v.pasta, primeira.texto));
-      } catch (err) {
-        console.error("[sala] n\xE3o abri o app:", err?.name ?? "Error");
-        return send(res, 502, { erro: "n\xE3o consegui abrir o app do Claude" });
+      if (deps.abrirLink) {
+        try {
+          await deps.abrirLink(urlNova(v.pasta, primeira.texto));
+        } catch (err) {
+          console.error("[sala] n\xE3o abri o app:", err?.name ?? "Error");
+          return send(res, 502, { erro: "n\xE3o consegui abrir o app do Claude" });
+        }
       }
-      pedidoNova = n.pedido;
+      pedidoNova = deps.abrirLink ? n.pedido : { ...n.pedido, modo: "terminal" };
       resultadoNova = void 0;
       broadcast("ponte-nova", estadoNova());
       return send(res, 200, estadoNova());
     }
     if (path === "/api/ponte/escolher-pasta" && req.method === "POST") {
-      if (!deps.escolherPasta) return send(res, 503, { erro: "escolher pasta s\xF3 funciona no Windows" });
+      if (!deps.escolherPasta) return send(res, 503, { erro: "n\xE3o h\xE1 janela de pastas neste computador; digite o caminho" });
       await readJsonBody(req);
       let escolhida;
       try {
         escolhida = await deps.escolherPasta();
-      } catch {
+      } catch (err) {
+        if (err?.name === "SemJanelaDePastas")
+          return send(res, 503, { erro: "n\xE3o h\xE1 janela de pastas neste computador (instale o zenity ou o kdialog); digite o caminho" });
         return send(res, 502, { erro: "a janela de pastas n\xE3o abriu" });
       }
       if (escolhida === null) return send(res, 200, { pasta: null });
-      const v = validarPasta(escolhida, deps.fsPasta ?? fsReal);
+      const v = validarPasta(escolhida, deps.fsPasta ?? fsReal, sistema);
       if (!v.ok) return send(res, 400, { erro: v.erro });
       return send(res, 200, { pasta: v.pasta });
     }
@@ -2908,8 +2968,10 @@ data: ${JSON.stringify(data)}
         return send(res, 200, {
           nome: "sala-dos-claudinhos",
           versao: deps.versao ?? "0.0.0",
-          plataforma: process.platform,
+          plataforma: deps.plataforma ?? process.platform,
           conversaNova: !!(deps.allowlistFile && deps.abrirLink),
+          // 'app', 'terminal' (sem app desktop: a pessoa roda claude na pasta) ou 'desligada'
+          modoNova: !deps.allowlistFile ? "desligada" : deps.abrirLink ? "app" : deps.novaPeloTerminal ? "terminal" : "desligada",
           escolherPasta: !!deps.escolherPasta
         });
       }
@@ -3486,8 +3548,9 @@ var Dia = class {
 };
 
 // server/escolherPasta.ts
-import { execFile } from "node:child_process";
+import { execFile as execFile2 } from "node:child_process";
 var ESCOLHER_PASTA_MS = 5 * 6e4;
+var TITULO_JANELA = "Pasta da conversa nova";
 var SCRIPT = [
   "Add-Type -AssemblyName System.Windows.Forms",
   "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8",
@@ -3503,39 +3566,76 @@ var SCRIPT = [
   "$dono.Show()",
   "$dono.Activate()",
   "$d = New-Object System.Windows.Forms.FolderBrowserDialog",
-  "$d.Description = 'Pasta da conversa nova'",
+  `$d.Description = '${TITULO_JANELA}'`,
   "$d.ShowNewFolderButton = $true",
   "if ($d.ShowDialog($dono) -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($d.SelectedPath) }",
   "$dono.Close()"
 ].join("; ");
+var SCRIPT_MAC = ["activate", `POSIX path of (choose folder with prompt "${TITULO_JANELA}")`];
+function janelasDoSistema(plataforma) {
+  if (plataforma === "win32")
+    return [
+      {
+        cmd: "powershell.exe",
+        args: ["-NoProfile", "-NonInteractive", "-STA", "-ExecutionPolicy", "Bypass", "-Command", SCRIPT],
+        // o PowerShell não sai com erro ao cancelar: só não escreve nada
+        cancelou: () => false,
+        windowsHide: true
+      }
+    ];
+  if (plataforma === "darwin")
+    return [{ cmd: "osascript", args: SCRIPT_MAC.flatMap((l) => ["-e", l]), cancelou: (c, err) => c === 1 || /User canceled|-128/i.test(err) }];
+  return [
+    // zenity e kdialog saem com 1 ao cancelar, sem escrever nada
+    { cmd: "zenity", args: ["--file-selection", "--directory", `--title=${TITULO_JANELA}`], cancelou: (c) => c === 1 },
+    { cmd: "kdialog", args: ["--getexistingdirectory", ".", "--title", TITULO_JANELA], cancelou: (c) => c === 1 }
+  ];
+}
 function lerEscolha(stdout) {
   const t = stdout.replace(/^﻿/, "").trim();
-  return t ? t : null;
+  if (!t) return null;
+  return t.length > 1 && t.endsWith("/") ? t.replace(/\/+$/, "") || "/" : t;
 }
+var SemJanelaDePastas = class extends Error {
+  constructor() {
+    super("n\xE3o h\xE1 janela de pastas neste computador");
+    this.name = "SemJanelaDePastas";
+  }
+};
+var rodarReal = (j, timeoutMs) => {
+  let filho = null;
+  const saida = new Promise((resolve2) => {
+    filho = execFile2(j.cmd, j.args, { windowsHide: !!j.windowsHide, timeout: timeoutMs, encoding: "utf8" }, (err, stdout, stderr) => {
+      const code = err?.code;
+      resolve2({ codigo: err ? typeof code === "number" ? code : null : 0, stdout: String(stdout ?? ""), stderr: String(stderr ?? ""), naoExiste: code === "ENOENT" });
+    });
+  });
+  return { kill: () => void filho?.kill(), saida };
+};
 var atual = null;
-function escolherPastaWindows() {
-  if (process.platform !== "win32") return Promise.reject(new Error("s\xF3 no Windows"));
+async function escolherPasta(plataforma = process.platform, rodar = rodarReal) {
   if (atual) {
     atual.substituida = true;
     atual.kill();
   }
-  return new Promise((resolve2, reject) => {
-    const esta = { kill: () => {
-    }, substituida: false };
-    const filho = execFile(
-      "powershell.exe",
-      ["-NoProfile", "-NonInteractive", "-STA", "-ExecutionPolicy", "Bypass", "-Command", SCRIPT],
-      { windowsHide: true, timeout: ESCOLHER_PASTA_MS, encoding: "utf8" },
-      (err, stdout) => {
-        if (atual === esta) atual = null;
-        if (esta.substituida) return resolve2(null);
-        if (err) return reject(new Error("a janela de pastas n\xE3o abriu"));
-        resolve2(lerEscolha(stdout));
-      }
-    );
-    esta.kill = () => filho.kill();
-    atual = esta;
-  });
+  const esta = { kill: () => {
+  }, substituida: false };
+  atual = esta;
+  try {
+    for (const j of janelasDoSistema(plataforma)) {
+      const r = rodar(j, ESCOLHER_PASTA_MS);
+      esta.kill = r.kill;
+      const s = await r.saida;
+      if (esta.substituida) return null;
+      if (s.naoExiste && plataforma !== "win32" && plataforma !== "darwin") continue;
+      if (s.codigo === 0) return lerEscolha(s.stdout);
+      if (j.cancelou(s.codigo, s.stderr)) return null;
+      throw new Error("a janela de pastas n\xE3o abriu");
+    }
+    throw new SemJanelaDePastas();
+  } finally {
+    if (atual === esta) atual = null;
+  }
 }
 
 // server/mural.ts
@@ -3665,14 +3765,7 @@ function pastaDoFront() {
   return normalize2(fileURLToPath2(new URL("../web/dist/", import.meta.url)));
 }
 var ANEXOS_DIR = join10(TOKEN_DIR, "anexos");
-function abrirLink(url) {
-  if (!/^claude:\/\/code\/new\?folder=[^\s"]+$/.test(url)) throw new Error("link inesperado");
-  const [cmd, args] = process.platform === "win32" ? ["rundll32.exe", ["url.dll,FileProtocolHandler", url]] : process.platform === "darwin" ? ["open", [url]] : ["xdg-open", [url]];
-  execFile2(cmd, args, { windowsHide: true }, (err) => {
-    if (err) console.error("[sala] n\xE3o abri o app:", err.name);
-  });
-}
-var WINDOWS = process.platform === "win32";
+var MODO_NOVA = modoNova(true);
 var store = new SessionStore();
 var consumo = new Consumo(store);
 setInterval(() => consumo.podar(), 5 * 6e4).unref();
@@ -3696,8 +3789,9 @@ var app = createApp({
   dia,
   userAgents: () => readUserAgents(),
   allowlistFile: ALLOWLIST_FILE,
-  // o link claude:// e a janela de pastas são do app desktop no Windows; nos outros sistemas, desligados
-  ...WINDOWS ? { abrirLink, escolherPasta: escolherPastaWindows } : {},
+  ...MODO_NOVA === "app" ? { abrirLink: (url) => abrirLink(url) } : { novaPeloTerminal: true },
+  // a janela de pastas do sistema (Explorer, Finder, zenity ou kdialog)
+  escolherPasta: () => escolherPasta(),
   mural: new Mural(join10(TOKEN_DIR, `mural-${PORT}.json`)),
   versao: VERSAO,
   desligar: () => desligar()

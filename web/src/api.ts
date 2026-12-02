@@ -6,7 +6,7 @@ import type { ComandoSala } from './ui/comandos.ts';
 import { paraBase64 } from './ui/anexos.ts';
 import type { AnexoVisto, ModeloDaSessao } from './ui/escolha.ts';
 import type { CandidataSala } from '../../shared/ponte-lista.ts';
-import type { EstadoNovaSala, PastaConhecida } from './ui/nova.ts';
+import type { CapacidadesNova, EstadoNovaSala, PastaConhecida } from './ui/nova.ts';
 import type { BilheteSala } from './mural.ts';
 
 export interface AgenteSala {
@@ -142,7 +142,9 @@ export const api = {
       headers: { ...writeHeaders, ...ponteHeaders() },
       body: JSON.stringify({ pasta, ...(nome ? { nome } : {}), ...(primeira ? { primeira } : {}) }),
     }).then((r) => json<EstadoNovaSala>(r)),
-  /** abre a janela de pastas do Windows (no PC da sala); null = a pessoa cancelou */
+  /** quem está no ar e o que funciona no PC da sala (conversa nova pelo app ou pelo terminal, janela de pastas) */
+  versao: () => fetch('/api/versao').then((r) => json<CapacidadesNova & { versao: string }>(r)),
+  /** abre a janela de pastas do sistema (no PC da sala); null = a pessoa cancelou */
   escolherPasta: () =>
     fetch('/api/ponte/escolher-pasta', { method: 'POST', headers: { ...writeHeaders, ...ponteHeaders() }, body: '{}' })
       .then((r) => json<{ pasta: string | null }>(r))

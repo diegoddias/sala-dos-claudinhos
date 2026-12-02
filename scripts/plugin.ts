@@ -3,6 +3,7 @@
 //   servidor/sala.mjs      o servidor inteiro num arquivo só (esbuild, node, ESM)
 //   servidor/iniciar.mjs   o iniciador (sobe desacoplado, reinicia, "sempre no ar")
 //   servidor/vigia.ps1     a vigia do "sempre no ar" (Windows)
+//   servidor/vigia.mjs     a vigia do "sempre no ar" (macOS e Linux)
 //   servidor/web/          o front construído (vite)
 //   hooks/ponte.ts         cópia de mod/sala-ponte/hooks/register.ts (a ponte de sempre)
 //   .claude-plugin/plugin.json  com a versão do package.json
@@ -41,8 +42,9 @@ const comum = {
 await esbuild({ ...comum, entryPoints: [join(raiz, 'server', 'index.ts')], outfile: join(servidor, 'sala.mjs') });
 await esbuild({ ...comum, entryPoints: [join(raiz, 'server', 'iniciar-cli.ts')], outfile: join(servidor, 'iniciar.mjs') });
 
-// 3. a vigia (com BOM: o PowerShell 5.1 lê UTF-8 sem BOM como ANSI) e o front
+// 3. as vigias (a do Windows com BOM: o PowerShell 5.1 lê UTF-8 sem BOM como ANSI) e o front
 writeFileSync(join(servidor, 'vigia.ps1'), '﻿' + readFileSync(join(raiz, 'scripts', 'vigia-plugin.ps1'), 'utf8'), 'utf8');
+cpSync(join(raiz, 'scripts', 'vigia-plugin.mjs'), join(servidor, 'vigia.mjs'));
 cpSync(join(raiz, 'web', 'dist'), join(servidor, 'web'), { recursive: true });
 
 // 4. a ponte, igual à do mod, sem o comando e o session.start dele (entre <so-no-mod> e
@@ -64,7 +66,7 @@ const m = JSON.parse(readFileSync(manifesto, 'utf8')) as Record<string, unknown>
 m.version = versao;
 writeFileSync(manifesto, JSON.stringify(m, null, 2) + '\n', 'utf8');
 
-for (const f of ['sala.mjs', 'iniciar.mjs', 'vigia.ps1', join('web', 'index.html')]) {
+for (const f of ['sala.mjs', 'iniciar.mjs', 'vigia.ps1', 'vigia.mjs', join('web', 'index.html')]) {
   if (!existsSync(join(servidor, f))) throw new Error(`faltou ${f}`);
 }
 console.log(`[plugin] pronto em ${pacote}`);

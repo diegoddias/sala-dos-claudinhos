@@ -10,7 +10,7 @@ import { Avatar, MiniAgent, World } from './actors.ts';
 import { PressGesture, clampDrop, pickAt, type AvatarHit, type Hit } from './drag.ts';
 import { HAT_BOX, HAT_LIFT, onFloorHat, pickHat, soltouSobreODono, type HatHit } from './hat.ts';
 import {
-  computeLayout, dayPhase, drawChair, drawDesk, drawNight, drawStars, isNight, lampOf, renderShade, renderStatic,
+  computeLayout, dayPhase, drawChair, drawDesk, drawNight, drawStars, isNight, lampOf, renderShade, renderStatic, trocarBarra,
   type DayPhase, type Layout, type Light,
 } from './room.ts';
 import { ANCHOR_X, ANCHOR_Y, MINI_ANCHOR_X, MINI_ANCHOR_Y, activityBubble, angerMark, angryBubble, cupSprite, doubtBubble, envelopeSprite, exclaimBubble, hatSprite, heartSprite, papoBubble } from './sprites.ts';
@@ -36,13 +36,14 @@ import { faixasCruzadas, pct, planoDaSala, type Plano } from './consumo.ts';
 import { drawTelao } from './telao.ts';
 import { ConsumoPainel, linhasDe } from './ui/consumo.ts';
 import { ChamarPainel, avisoChamada } from './ui/chamar.ts';
-import { NOVA_SO_WINDOWS, avisoEntrou } from './ui/nova.ts';
+import { avisoEntrou } from './ui/nova.ts';
 import { Brincadeiras, type AlvoBrincadeira } from './brincadeiras.ts';
 import { naCesta } from './cesta.ts';
 import { lixeiraDe } from './bola.ts';
 import { commitsDeHoje, estagioDaPlanta, murcha, ultimoTrabalho } from './planta.ts';
 import { dicaDoBilhete, envioDoBilhete, type BilheteSala } from './mural.ts';
 import { MuralPainel } from './ui/mural.ts';
+import { BarraRecolhivel } from './ui/barra.ts';
 import { baixarPng, flash, montarPolaroid, nomeDaFoto } from './foto.ts';
 import { attentionCount, isUnread, loadSeen, markSeen, newlyUnread, pageTitle, pruneSeen, saveSeen, seedSeen, type Seen } from './unread.ts';
 
@@ -130,8 +131,9 @@ const chamar = new ChamarPainel(document.getElementById('chamar')!, {
     estado: () => api.novaEstado(),
     abrir: (pasta, nome, primeira) => api.novaConversa(pasta, nome, primeira),
     cancelar: () => api.novaCancelar(),
-    // a sala roda neste PC (127.0.0.1): o sistema do navegador é o do servidor
-    ...(/Windows/i.test(navigator.userAgent) ? { escolherPasta: () => api.escolherPasta() } : { indisponivel: NOVA_SO_WINDOWS }),
+    escolherPasta: () => api.escolherPasta(),
+    // o servidor diz o que funciona no PC dele: app ou terminal, e se há janela de pastas
+    capacidades: () => api.versao(),
   },
 });
 /** o último "entrou" já avisado (o evento pode repetir) */
@@ -202,8 +204,12 @@ function controlsReserve(): number {
   return Math.max(0, Math.round((window.innerHeight - r.top + 8) * dpr));
 }
 
+/** A faixa de baixo com que a sala foi montada por último (muda quando a barra abre no celular). */
+let reservaUsada = 0;
+
 function rebuildLayout(n: number): void {
-  layout = computeLayout(canvas.width, canvas.height, n, controlsReserve(), controlsRect());
+  reservaUsada = controlsReserve();
+  layout = computeLayout(canvas.width, canvas.height, n, reservaUsada, controlsRect());
   worldCanvas.width = layout.W;
   worldCanvas.height = layout.H;
   world.setLayout(layout);
@@ -223,6 +229,20 @@ function relayout(): void {
   canvas.style.width = `${w}px`;
   canvas.style.height = `${h}px`;
   rebuildLayout(deskCount());
+}
+
+/**
+ * A barra abriu ou recolheu. Se a faixa de baixo mudou (no celular a barra aberta ocupa duas linhas),
+ * a sala é montada de novo como num resize; senão as mesas ficam e só o chão embaixo dela muda: quem
+ * estava ali sai andando.
+ */
+function barraMudou(): void {
+  if (!canvas.width || !canvas.height) return;
+  if (controlsReserve() !== reservaUsada) {
+    rebuildLayout(deskCount());
+    return;
+  }
+  if (trocarBarra(layout, controlsRect())) world.saiDeBaixoDaBarra();
 }
 
 let lastDoubt = new Set<string>();
@@ -2029,6 +2049,9 @@ async function tirarFoto(): Promise<void> {
   }
 }
 document.getElementById('botao-foto')?.addEventListener('click', () => void tirarFoto());
+
+// barra de controles: recolhida num botão no canto; abrir ou recolher muda o chão livre da sala
+new BarraRecolhivel(document.querySelector('.barra') as HTMLElement, barraMudou);
 
 // ---------------------------------------------------------------------------
 // Início

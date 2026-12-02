@@ -7,14 +7,15 @@
 //     /sala-dos-claudinhos [apelido]        entra (ou troca o apelido) e sobe a sala
 //     /sala-dos-claudinhos sair             tira esta conversa da sala
 //     /sala-dos-claudinhos reiniciar        troca a sala no ar pela versão deste plugin
-//     /sala-dos-claudinhos sempre           a sala sobe com o Windows (e volta se cair)
+//     /sala-dos-claudinhos sempre           a sala sobe com o computador (e volta se cair)
 //     /sala-dos-claudinhos sempre desligar  desfaz o "sempre"
 //     /sala-dos-claudinhos estado           só diz se a sala está no ar
 // - Ao abrir uma conversa que já está na sala, sobe a sala se ela não responder e avisa se a que
 //   está no ar é mais velha que o plugin.
-// - Precisa do Node.js (o do PATH; senão o caminho em %USERPROFILE%\.sala-dos-claudinhos\node.txt,
-//   a variável SALA_NODE ou %LOCALAPPDATA%\Programs\node\node.exe). Sem ele, o comando explica
-//   como instalar.
+// - Precisa do Node.js (o do PATH; senão a variável SALA_NODE, o caminho em
+//   ~/.sala-dos-claudinhos/node.txt ou as pastas de sempre: %LOCALAPPDATA%\Programs\node\node.exe no
+//   Windows; ~/.local/node/bin/node, o do nvm, do Homebrew e do sistema no macOS e no Linux, porque o
+//   app desktop aberto pelo Dock não tem o PATH do terminal). Sem ele, o comando explica como instalar.
 
 import type { EngineInterface, Register } from 'claude-code'
 import { register as registrarPonte, configurarPonte, entrarOuSair, ligarPonte, parseAllowlist } from './ponte.ts'
@@ -30,9 +31,12 @@ export type Resultado = { ok: boolean; estado: string; mensagem: string; url?: s
 export const SEM_NODE = [
   `A Sala dos Claudinhos precisa do Node.js ${NODE_MINIMO} ou mais novo, e não achei o Node neste computador.`,
   '',
-  `Instale a versão LTS em https://nodejs.org (botão "LTS"; sem admin: o arquivo .zip para Windows, descompactado em %LOCALAPPDATA%\\Programs\\node).`,
+  'Instale a versão LTS em https://nodejs.org (botão "LTS"). Sem admin:',
+  '- Windows: o arquivo .zip, descompactado em %LOCALAPPDATA%\\Programs\\node;',
+  '- macOS: brew install node, ou o arquivo .tar.gz descompactado em ~/.local/node;',
+  '- Linux: o pacote da distribuição, ou o arquivo .tar.xz descompactado em ~/.local/node.',
   'Ou peça aqui mesmo: "instala o Node e sobe a Sala dos Claudinhos para mim".',
-  `Depois rode /${COMANDO} de novo (se instalou num lugar diferente, grave o caminho do node.exe em %USERPROFILE%\\.sala-dos-claudinhos\\node.txt).`,
+  `Depois rode /${COMANDO} de novo (se instalou num lugar diferente, grave o caminho do node em .sala-dos-claudinhos/node.txt, na sua pasta de usuário).`,
 ].join('\n')
 
 export function portaValida(v: unknown): string | undefined {
@@ -105,6 +109,7 @@ async function acharNode($: EngineInterface): Promise<{ node: string } | { velho
   }
   const local = await $.env.get('LOCALAPPDATA')
   if (local) candidatos.push(`${local}/Programs/node/node.exe`)
+  else candidatos.push(...(await nodesDoUnix($)))
   let velho: string | undefined
   for (const c of candidatos) {
     try {
@@ -118,6 +123,22 @@ async function acharNode($: EngineInterface): Promise<{ node: string } | { velho
     }
   }
   return velho ? { velho } : null
+}
+
+/**
+ * macOS e Linux: onde o Node costuma estar quando não está no PATH (o app aberto pelo Dock ou pelo
+ * menu não lê o .zshrc): o da skill (~/.local/node), o do nvm, o do Homebrew e o do sistema.
+ */
+export async function nodesDoUnix($: EngineInterface): Promise<string[]> {
+  const home = (await $.env.get('HOME')) || ''
+  const nvm = await $.env.get('NVM_BIN')
+  return [
+    ...(home ? [`${home}/.local/node/bin/node`] : []),
+    ...(nvm ? [`${nvm}/node`] : []),
+    '/opt/homebrew/bin/node',
+    '/usr/local/bin/node',
+    '/usr/bin/node',
+  ]
 }
 
 /** Roda o iniciador do pacote com o node achado. */
@@ -229,6 +250,7 @@ export const register: Register = (on, options) => {
       const r = await $.command.register({
         name: COMANDO,
         description: 'Põe esta conversa na Sala dos Claudinhos e sobe a sala (sair, reiniciar, sempre, sempre desligar)',
+
         argumentHint: '[apelido | sair | reiniciar | sempre | sempre desligar | estado]',
         immediate: true,
       })

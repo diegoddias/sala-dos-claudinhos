@@ -1,6 +1,6 @@
 {
   "name": "sala-dos-claudinhos",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "license": "MIT",
   "description": "Uma sala de escritório em pixel art onde cada sessão do Claude Code vira um claudinho.",

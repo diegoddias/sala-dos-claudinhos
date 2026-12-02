@@ -71,7 +71,7 @@ describe('GET /api/versao', () => {
   it('responde nome, versão e o que funciona neste PC, sem token', async () => {
     const r = await pedir('/api/versao');
     expect(r.status).toBe(200);
-    expect(r.body).toEqual({ nome: 'sala-dos-claudinhos', versao: '9.8.7', plataforma: process.platform, conversaNova: false, escolherPasta: false });
+    expect(r.body).toEqual({ nome: 'sala-dos-claudinhos', versao: '9.8.7', plataforma: process.platform, conversaNova: false, modoNova: 'desligada', escolherPasta: false });
   });
 
   it('com Host de fora, recusa (DNS rebinding)', async () => {

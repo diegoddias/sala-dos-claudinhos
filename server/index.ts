@@ -3,7 +3,6 @@
 // As rotas ficam em app.ts.
 
 import { createServer } from 'node:http';
-import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -18,7 +17,8 @@ import { readUserSkills } from './comandos.ts';
 import { Consumo } from './consumo.ts';
 import { Dia } from './dia.ts';
 import { readUserAgents } from './escolha.ts';
-import { escolherPastaWindows } from './escolherPasta.ts';
+import { escolherPasta } from './escolherPasta.ts';
+import { abrirLink, modoNova } from './plataforma.ts';
 import { Mural } from './mural.ts';
 import { VERSAO } from './versao.ts';
 
@@ -42,17 +42,9 @@ function pastaDoFront(): string {
 
 const ANEXOS_DIR = join(TOKEN_DIR, 'anexos');
 
-/** Abre o link claude:// no app, sem shell (o link vai como um argumento só). */
-function abrirLink(url: string): void {
-  if (!/^claude:\/\/code\/new\?folder=[^\s"]+$/.test(url)) throw new Error('link inesperado');
-  // no Windows, o explorer.exe chamado pelo servidor não entregava o link ao app; o FileProtocolHandler entrega
-  const [cmd, args] =
-    process.platform === 'win32' ? ['rundll32.exe', ['url.dll,FileProtocolHandler', url]] : process.platform === 'darwin' ? ['open', [url]] : ['xdg-open', [url]];
-  execFile(cmd, args, { windowsHide: true }, (err) => {
-    if (err) console.error('[sala] não abri o app:', err.name);
-  });
-}
-const WINDOWS = process.platform === 'win32';
+// a conversa nova: pelo app desktop (link claude://) no Windows e no macOS, e no Linux quando há quem
+// trate o link; sem isso, pelo terminal (a pessoa roda claude na pasta e a sala espera do mesmo jeito)
+const MODO_NOVA = modoNova(true);
 const store = new SessionStore();
 // tokens por sessão: leitura incremental dos transcripts, só das sessões que a sala mostra
 const consumo = new Consumo(store);
@@ -78,8 +70,9 @@ const app = createApp({
   dia,
   userAgents: () => readUserAgents(),
   allowlistFile: ALLOWLIST_FILE,
-  // o link claude:// e a janela de pastas são do app desktop no Windows; nos outros sistemas, desligados
-  ...(WINDOWS ? { abrirLink, escolherPasta: escolherPastaWindows } : {}),
+  ...(MODO_NOVA === 'app' ? { abrirLink: (url: string) => abrirLink(url) } : { novaPeloTerminal: true }),
+  // a janela de pastas do sistema (Explorer, Finder, zenity ou kdialog)
+  escolherPasta: () => escolherPasta(),
   mural: new Mural(join(TOKEN_DIR, `mural-${PORT}.json`)),
   versao: VERSAO,
   desligar: () => desligar(),

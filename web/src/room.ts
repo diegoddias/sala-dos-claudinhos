@@ -357,6 +357,32 @@ export class Grid {
 /** Meia largura de um claudinho: quem tem os pés a menos disso da barra já fica com o corpo embaixo dela. */
 const BODY_HALF_W = 9;
 
+/** Onde nenhum pé fica por causa da barra de controles (px do mundo): da altura dela até o rodapé. */
+export function faixaDaBarra(l: Layout): Box | null {
+  const c = l.controls;
+  return c ? { x: c.x - BODY_HALF_W, y: c.y, w: c.w + BODY_HALF_W * 2, h: l.H - c.y } : null;
+}
+
+/** Os pés neste ponto (px do mundo) ficam embaixo da barra de controles. */
+export function sobABarra(l: Layout, p: Pt): boolean {
+  const f = faixaDaBarra(l);
+  return !!f && p.x >= f.x && p.x < f.x + f.w && p.y >= f.y && p.y < f.y + f.h;
+}
+
+/**
+ * A barra abriu ou recolheu sem mudar a faixa de baixo: troca só a caixa dela (px de tela) e o chão
+ * bloqueado, na mesma grade (quem guardou a grade, como a bolinha, já enxerga o chão novo). As mesas
+ * ficam onde estão. Devolve se a caixa mudou.
+ */
+export function trocarBarra(l: Layout, controls: Box | null): boolean {
+  const novo = controlsBox(controls, l.scale, l.W, l.H);
+  const antes = l.controls;
+  if (antes === novo || (antes && novo && antes.x === novo.x && antes.y === novo.y && antes.w === novo.w && antes.h === novo.h)) return false;
+  l.controls = novo;
+  l.grid.blocked.set(buildGrid(l).blocked);
+  return true;
+}
+
 function buildGrid(l: Layout): Grid {
   const g = new Grid(l.W, l.H);
   g.block(0, 0, l.W, l.wallH + 2);
@@ -365,10 +391,8 @@ function buildGrid(l: Layout): Grid {
   g.block(l.W - 3, 0, 3, l.H);
   for (const d of l.desks) g.block(d.cx - 19, d.top + 21, 38, 13);
   // barra de controles: bloqueia os pés da altura dela até o rodapé (o corpo fica acima dos pés)
-  if (l.controls) {
-    const c = l.controls;
-    g.block(c.x - BODY_HALF_W, c.y, c.w + BODY_HALF_W * 2, l.H - c.y);
-  }
+  const sob = faixaDaBarra(l);
+  if (sob) g.block(sob.x, sob.y, sob.w, sob.h);
   if (l.orientation === 'paisagem') {
     if (l.sofa) {
       g.block(4, l.H - 30, 66, 18); // sofá
