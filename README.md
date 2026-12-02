@@ -84,3 +84,7 @@ eles aparecem desligados, com aviso.
 ## Para quem quer mexer no código
 
 O código-fonte, os testes e como gerar o plugin estão em [DESENVOLVIMENTO.md](DESENVOLVIMENTO.md).
+
+## Licença
+
+Código aberto sob a licença [MIT](LICENSE): use, copie, modifique e distribua à vontade, mantendo o aviso de copyright.
